@@ -113,10 +113,17 @@ impl SparseProbabilityTree {
         let probability = Rational::new(n, w);
         let mapped = map_probability(probability);
         let mut level = Level::new();
-        let floor = w
+        let confidence = if w > 0 {
+            let margin = w.isqrt();
+            w - margin
+        } else {
+            w
+        };
+        let floor = confidence
             .checked_ilog2()
             .and_then(|i| i.checked_sub(1))
             .unwrap_or(0) as u64;
+        debug!("Floor: [{floor}]");
         self.find_mapped(0, &mut level, mapped, floor)
     }
 
@@ -195,7 +202,8 @@ impl SparseProbabilityTree {
             value
         } else if level.descend().is_ok() {
             let child = (root << 1) | next_bit;
-            self.find_mapped(child, level, mapped, floor)
+            let result = self.find_mapped(child, level, mapped, floor);
+            if result.floor > floor { value } else { result }
         } else {
             value
         }
