@@ -19,6 +19,7 @@ then
   shift
 fi
 export RUST_LOG
+export RUST_BACKTRACE=1
 
 mkdir -p "${PROJECT}/tmp"
 

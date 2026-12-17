@@ -223,7 +223,13 @@ fn map_probability(probability: Rational) -> u64 {
         "{probability} is not at most one half"
     );
     let p = probability.decimal_value();
-    let mapped_float = 1.0 + (1.0 - 2.0 * p).acos() / PI; // ∈ [1, 2]
+    let mapped_cosine = 1.0 - 2.0 * p;
+    trace!(
+        "Mapped cosine: [{mapped_cosine:.5}]: [{:.5}]",
+        mapped_cosine.acos()
+    );
+    let mapped_float = 1.0 + (2.0 * mapped_cosine.acos() / PI); // ∈ [1, 2]
+    trace!("Mapped float:  [{mapped_float:.5}]");
     let result = (mapped_float * SCALE_FLOAT).floor() as u64;
     if result >= 2 * SCALE_INT {
         2 * SCALE_INT - 1
@@ -233,29 +239,37 @@ fn map_probability(probability: Rational) -> u64 {
 }
 
 fn unmap_probability(mapped_int: u64) -> f64 {
-    let mapped = (mapped_int as f64 / SCALE_FLOAT - 1.0) * PI; // ∈ [0, π)
-    debug_assert!(mapped >= 0.0, "{mapped} is not at least zero");
-    debug_assert!(mapped <= PI, "{mapped} is not at most π");
-    (1.0 - mapped.cos()) / 2.0
+    let angle = (mapped_int as f64 / SCALE_FLOAT - 1.0) * PI / 2.0; // ∈ [0, π)
+    trace!("Unmapped angle: [{angle:.5}]");
+    debug_assert!(angle >= 0.0, "{angle} is not at least zero");
+    debug_assert!(angle <= PI / 2.0, "{angle} is not at most π/2");
+    (1.0 - angle.cos()) / 2.0
 }
 
 fn find_fraction(low: f64, high: f64) -> Rational {
-    if low > high {
-        return find_fraction(high, low);
-    }
+    let fraction = if low <= high {
+        find_fraction_recursive(low, high)
+    } else {
+        find_fraction_recursive(high, low)
+    };
+    debug!("{low} ≤ {fraction} ≤ {high}");
+    fraction
+}
+fn find_fraction_recursive(low: f64, high: f64) -> Rational {
+    debug_assert!(low <= high);
     if low == high {
         panic!("{low} and {high} are the same")
     }
     if low.ceil() <= high {
         let result = Rational::new(low.ceil() as u64, 1);
-        debug!("{low} ≤ {result} ≤ {high}");
+        trace!("{low} ≤ {result} ≤ {high}");
         return result;
     }
     let integer = low.floor();
     let new_low = low - integer;
     let new_high = high - integer;
-    let fraction = find_fraction(1.0 / new_high, 1.0 / new_low).inverse();
-    debug!("{low} ≤ {integer} + {fraction} ≤ {high}");
+    let fraction = find_fraction_recursive(1.0 / new_high, 1.0 / new_low).inverse();
+    trace!("{low} ≤ {integer} + {fraction} ≤ {high}");
     Rational::new(integer as u64, 1) + fraction
 }
 
@@ -264,6 +278,42 @@ mod test {
     use super::*;
     use log::info;
     use test_log::test;
+
+    #[test]
+    fn test_full_level() {
+        let mut level = Level::new();
+        for _ in 0..5 {
+            level.descend().unwrap();
+        }
+        let head_length = f64::MANTISSA_DIGITS as u64 - level.tail_length;
+        let start = 1 << head_length;
+        let end = 2 * start;
+        let mut probability_tree = SparseProbabilityTree::new();
+        let mut previous_p = Rational::zero();
+        for root in start..end {
+            let mut level_cursor = level.clone();
+            debug!("Root: {root:b}");
+            trace!("Mapped root:  [{:b}]", root << level.tail_length);
+            let p = probability_tree
+                .find_mapped(
+                    root,
+                    &mut level_cursor,
+                    root << level.tail_length,
+                    head_length,
+                )
+                .probability;
+            let mapped = map_probability(p);
+            let unmapped = unmap_probability(mapped);
+            trace!(
+                "Mapped guess: [{mapped:b}]: [{p:?}]: [{unmapped:.5}]: [{:.5}]",
+                p.decimal_value() - unmapped
+            );
+            let distance = (p - previous_p).decimal_value();
+            let d = p.decimal_value();
+            info!("Full level probability: [{p:?}] ~ [{d:.5}]: [{distance:.5}]");
+            previous_p = p;
+        }
+    }
 
     fn test_continued_fraction(
         a: Rational,
