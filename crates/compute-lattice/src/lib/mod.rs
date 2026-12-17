@@ -1,307 +1,254 @@
-use std::{cmp::max, collections::BTreeSet};
+use std::{collections::HashMap, f64::consts::PI, fmt::Debug};
 
+use anyhow::{Result, anyhow};
+use log::{debug, trace};
 use rational::Rational;
 
-#[derive(Debug)]
-pub struct Rationals {
-    segments: Vec<(u64, Rational)>,
-}
-
-impl Rationals {
-    fn len(&self) -> u64 {
-        self.segments.len() as u64
-    }
-    fn offer(&mut self, item: (u64, Rational)) {
-        self.segments.insert(0, item);
-    }
-}
-
-#[derive(Debug)]
-struct Threshold {
-    bound_a: Rational,
-    bound_b: Rational,
-    count_a: u64,
-    count_b: u64,
+pub trait MdlProbability: Debug {
+    fn probability(&self) -> Rational;
+    fn description_length(&self) -> f64;
 }
 
 #[derive(Clone, Copy, Debug)]
-struct IntervalSpec {
-    bound: Rational,
-    count: u64,
+struct MdlProbabilityValue {
+    probability: Rational,
+    floor: u64,
+    index: usize,
+    description_length: f64,
 }
 
-struct MappedInterval {
-    ma: Rational,
-    a: Rational,
-    mb: Rational,
-    b: Rational,
+impl MdlProbabilityValue {
+    fn flipped(&self) -> MdlProbabilityValue {
+        MdlProbabilityValue {
+            probability: Rational::one() - self.probability,
+            floor: self.floor,
+            index: self.index,
+            description_length: self.description_length,
+        }
+    }
 }
 
-pub fn get_rationals(w: u64) -> Rationals {
-    let initial = Rationals {
-        segments: vec![(1, Rational::one())],
-    };
-    update_rationals(1, initial, w)
+impl MdlProbability for MdlProbabilityValue {
+    fn probability(&self) -> Rational {
+        self.probability
+    }
+    fn description_length(&self) -> f64 {
+        self.description_length
+    }
 }
 
-fn update_rationals(previous_weight: u64, previous_rationals: Rationals, w: u64) -> Rationals {
-    if w <= previous_weight {
-        previous_rationals
-    } else {
-        let smaller_rationals = update_rationals(previous_weight, previous_rationals, w - 1);
-        let boundaries = (&smaller_rationals)
-            .segments
-            .iter()
-            .map(|p| p.1)
-            .collect::<BTreeSet<Rational>>();
-        let thresholds = get_thresholds(w);
-        let weight = thresholds[thresholds.len() - 1].count_b;
+pub trait ProbabilityEstimator {
+    fn new() -> Self;
+    fn find(&mut self, n: u64, m: u64) -> impl MdlProbability;
+}
 
-        if 3 * weight <= 2 * smaller_rationals.len() {
-            smaller_rationals
+pub fn new_probability_estimator() -> impl ProbabilityEstimator {
+    SparseProbabilityTree::new()
+}
+
+struct SparseProbabilityTree {
+    nodes: HashMap<u64, u64>,
+    values: HashMap<u64, MdlProbabilityValue>,
+}
+
+#[derive(Clone, Copy)]
+struct Level {
+    mask: u64,
+    tail_mask: u64,
+    head_mask: u64,
+    tail_length: u64,
+}
+
+impl Level {
+    fn new() -> Self {
+        let mask = SCALE_INT;
+        let tail_mask = SCALE_INT - 1;
+        Level {
+            mask,
+            tail_mask,
+            head_mask: !tail_mask,
+            tail_length: f64::MANTISSA_DIGITS as u64,
+        }
+    }
+
+    fn descend(&mut self) -> Result<()> {
+        if self.tail_length == 0 {
+            return Err(anyhow!("Trying to descend from the lowest level"));
+        }
+        self.mask >>= 1;
+        self.tail_mask >>= 1;
+        self.head_mask = !self.tail_mask;
+        self.tail_length -= 1;
+        return Ok(());
+    }
+}
+
+impl ProbabilityEstimator for SparseProbabilityTree {
+    fn new() -> Self {
+        let nodes = HashMap::new();
+        let values = HashMap::new();
+        SparseProbabilityTree { nodes, values }
+    }
+
+    fn find(&mut self, n: u64, m: u64) -> impl MdlProbability {
+        if n == m {
+            return MdlProbabilityValue {
+                probability: Rational::new(1, 2),
+                floor: 0,
+                index: 0,
+                description_length: 1.0,
+            };
+        }
+        let w = n + m;
+        if n < m {
+            self.find_non_trivial(n, w).flipped()
         } else {
-            let mapped = map_to_thresholds(thresholds, &boundaries);
-
-            let mut previous = (Rational::zero(), Rational::zero());
-            let mut mapped_intervals = vec![];
-            for b in &mapped {
-                mapped_intervals.push((previous, *b));
-                previous = *b;
-            }
-            let mut it = mapped_intervals.iter();
-            let ((ma, a), (mb, b)) = *(it.next().unwrap());
-            let first_mapped = MappedInterval { ma, a, mb, b };
-            let max_mapped = it.fold(first_mapped, max_mapped_interval);
-            let scaled = scale_interval(Rational::new(1, 3), (max_mapped.a, max_mapped.b));
-            let continued_fraction = continued_fraction_expand_r(scaled.0, scaled.1, false, false);
-            let extra = continued_fraction_compute(&mut continued_fraction.iter());
-
-            let mut smaller_rationals = smaller_rationals;
-            smaller_rationals.offer((w, extra));
-            smaller_rationals
+            self.find_non_trivial(m, w)
         }
     }
 }
 
-fn map_to_thresholds(
-    thresholds: Vec<Threshold>,
-    rationals: &BTreeSet<Rational>,
-) -> Vec<(Rational, Rational)> {
-    let mut result = vec![];
-    let mut it = thresholds.iter();
-    let mut threshold = it.next().unwrap();
-    for x in rationals {
-        let x = *x;
-        if x > threshold.bound_b {
-            threshold = it.next().unwrap();
-            continue;
-        } else if x > threshold.bound_a {
-            let width = threshold.bound_b - threshold.bound_a;
-            let count = threshold.count_b - threshold.count_a;
-            let mapped = (((x - threshold.bound_a) * count) / width) + threshold.count_a;
-            result.push((mapped, x));
+impl SparseProbabilityTree {
+    fn find_non_trivial(&mut self, n: u64, w: u64) -> MdlProbabilityValue {
+        let probability = Rational::new(n, w);
+        let mapped = map_probability(probability);
+        let mut level = Level::new();
+        let floor = w
+            .checked_ilog2()
+            .and_then(|i| i.checked_sub(1))
+            .unwrap_or(0) as u64;
+        self.find_mapped(0, &mut level, mapped, floor)
+    }
+
+    fn find_mapped(
+        &mut self,
+        root: u64,
+        level: &mut Level,
+        mapped: u64,
+        floor: u64,
+    ) -> MdlProbabilityValue {
+        let mask = level.mask;
+        let next_bit = (root == 0 || (mapped & mask) != 0) as u64;
+        debug!("Find mapped:  [{root:b}] [{floor}] [{next_bit}]");
+        trace!("Mask:         [{mask:>64b}]");
+        trace!("Mapped:       [{mapped:>64b}]");
+        let mapped_root = if let Some(mapped) = self.nodes.get(&root) {
+            *mapped
         } else {
-            panic!()
-        }
-    }
-    result
-}
-
-fn max_mapped_interval(
-    current: MappedInterval,
-    next_mapped: &((Rational, Rational), (Rational, Rational)),
-) -> MappedInterval {
-    let MappedInterval { ma, mb, .. } = current;
-    let ((mc, c), (md, d)) = next_mapped;
-    if md - mc > mb - ma {
-        MappedInterval {
-            ma: *mc,
-            a: *c,
-            mb: *md,
-            b: *d,
-        }
-    } else {
-        current
-    }
-}
-
-fn scale_interval(r: Rational, interval: (Rational, Rational)) -> (Rational, Rational) {
-    let (a, b) = interval;
-    let w = b - a;
-    let ww = r * w;
-    let aa = a + ((w - ww) * Rational::new(1, 2));
-    let bb = aa + ww;
-    (aa, bb)
-}
-
-fn get_thresholds(weight: u64) -> Vec<Threshold> {
-    if weight < 4 {
-        let threshold = Threshold {
-            bound_a: Rational::zero(),
-            bound_b: Rational::one(),
-            count_a: 0,
-            count_b: weight,
-        };
-        vec![threshold]
-    } else {
-        let interval_specs = get_interval_specs(weight);
-        let summed = interval_specs.iter().fold(vec![], sum_interval_specs);
-        summed.iter().fold(vec![], combine_interval_specs)
-    }
-}
-
-fn get_interval_specs(weight: u64) -> Vec<IntervalSpec> {
-    let square_root = (weight as f64).sqrt();
-    let hyper_root = square_root.sqrt();
-    let intervals = max(1, square_root.floor() as u64);
-    let spacing = Rational::new(weight, intervals);
-    let mut boundaries = vec![];
-    let mut b = Rational::zero();
-    while b < weight {
-        boundaries.push(b);
-        b += spacing;
-    }
-    boundaries
-        .into_iter()
-        .map(|b| get_interval_spec(weight, spacing, square_root, hyper_root, b))
-        .collect()
-}
-
-fn get_interval_spec(
-    weight: u64,
-    spacing: Rational,
-    square_root: f64,
-    hyper_root: f64,
-    boundary: Rational,
-) -> IntervalSpec {
-    if boundary == Rational::zero() {
-        IntervalSpec {
-            bound: spacing / weight,
-            count: max(1, spacing.floor().mixed_fraction().0 as u64),
-        }
-    } else {
-        let square_root_of_boundary = boundary.decimal_value() / square_root;
-        let sub_intervals = max(1, (hyper_root / square_root_of_boundary).floor() as u64);
-        IntervalSpec {
-            bound: (boundary + spacing) / weight,
-            count: sub_intervals,
-        }
-    }
-}
-
-fn sum_interval_specs(last_list: Vec<IntervalSpec>, interval: &IntervalSpec) -> Vec<IntervalSpec> {
-    if last_list.is_empty() {
-        vec![
-            *interval,
-            IntervalSpec {
-                bound: Rational::zero(),
-                count: 0,
-            },
-        ]
-    } else {
-        let mut last_list = last_list;
-        let IntervalSpec {
-            bound: _,
-            count: last_count,
-        } = last_list[0];
-        let new_head = IntervalSpec {
-            bound: interval.bound,
-            count: interval.count + last_count,
-        };
-        last_list.insert(0, new_head);
-        last_list
-    }
-}
-
-fn combine_interval_specs(last_list: Vec<Threshold>, interval: &IntervalSpec) -> Vec<Threshold> {
-    if last_list.is_empty() {
-        vec![Threshold {
-            bound_a: interval.bound,
-            bound_b: interval.bound,
-            count_a: interval.count,
-            count_b: interval.count,
-        }]
-    } else {
-        let mut last_list = last_list;
-        let Threshold {
-            bound_a: last_bound,
-            count_a: last_count,
-            ..
-        } = last_list[0];
-        let new_head = Threshold {
-            bound_a: interval.bound,
-            bound_b: last_bound,
-            count_a: interval.count,
-            count_b: last_count,
-        };
-        last_list.insert(0, new_head);
-        last_list
-    }
-}
-
-fn continued_fraction_compute<'a, I>(items: &'a mut I) -> Rational
-where
-    I: Iterator<Item = &'a u64>,
-{
-    let first = items.next().unwrap();
-    continued_fraction_compute_rec(*first, items)
-}
-
-fn continued_fraction_compute_rec<'a, I>(first: u64, items: &'a mut I) -> Rational
-where
-    I: Iterator<Item = &'a u64>,
-{
-    if let Some(item) = items.next() {
-        let frac = Rational::one() / continued_fraction_compute_rec(*item, items);
-        first + frac
-    } else {
-        Rational::new(first, 1)
-    }
-}
-
-fn continued_fraction_expand_r(
-    a: Rational,
-    b: Rational,
-    include_a: bool,
-    include_b: bool,
-) -> Vec<u64> {
-    if a > b {
-        continued_fraction_expand_r(b, a, include_b, include_a)
-    } else if a < b {
-        let ceil_a_rational = a.ceil();
-        let floor_b_rational = b.floor();
-        let candidate_rational = if include_a || (ceil_a_rational > a) {
-            ceil_a_rational
-        } else {
-            ceil_a_rational + 1
-        };
-        let candidate = candidate_rational.mixed_fraction().0 as u64;
-        if candidate_rational <= floor_b_rational && (include_b || candidate_rational < b) {
-            vec![candidate]
-        } else {
-            let floor_a_rational = a.floor();
-            let floor_a = floor_a_rational.mixed_fraction().0 as u64;
-            let inverted_upper_bound = Rational::one() / (b - floor_a_rational);
-            if a <= floor_a_rational {
-                vec![floor_a, int_part(inverted_upper_bound.floor()) + 1]
+            let parent = root >> 1;
+            trace!("Lookup parent: [{parent:b}]");
+            let mapped_parent_option = self.nodes.get(&parent).map(Clone::clone);
+            let (parent_bit, _parent_floor) = if let Some(mapped_parent) = mapped_parent_option {
+                let b = (mapped_parent & mask != 0) as u64;
+                let parent_value = self.values[&mapped_parent];
+                if b == next_bit {
+                    self.nodes.insert(root << 1 + next_bit, mapped_parent);
+                }
+                (b, parent_value.floor)
             } else {
-                let mut result = continued_fraction_expand_r(
-                    inverted_upper_bound,
-                    Rational::one() / (a - floor_a_rational),
-                    include_b,
-                    include_a,
+                (1, 1)
+            };
+            if mapped_parent_option.is_none() || parent_bit != next_bit {
+                let key = (root << 1) | next_bit;
+                let head_mask = level.head_mask;
+                let head_mapped = mapped & head_mask;
+                let left_mapped = head_mapped | (mask >> 2);
+                let right_mapped = left_mapped | (mask >> 1);
+                trace!("Head mask:    [{head_mask:>64b}]");
+                trace!("Head mapped:  [{head_mapped:>64b}]");
+                trace!("Left mapped:  [{left_mapped:>64b}]");
+                trace!("Right mapped: [{right_mapped:>64b}]");
+                let left_probability = unmap_probability(left_mapped);
+                let right_probability = unmap_probability(right_mapped);
+                let probability = find_fraction(left_probability, right_probability);
+                let new_floor = f64::MANTISSA_DIGITS as u64 - level.tail_length;
+                trace!("Probability:  [{probability}] [{new_floor}]");
+                let value = MdlProbabilityValue {
+                    probability,
+                    floor: new_floor,
+                    index: 0,
+                    description_length: 2.0 * (key as f64).log2(),
+                };
+                let value_mapped = map_probability(probability);
+                self.values.insert(value_mapped, value);
+                let mut store_level = level.clone();
+                loop {
+                    self.nodes.insert(key, value_mapped);
+                    if store_level.descend().is_err() {
+                        break;
+                    }
+                }
+                trace!(
+                    "Stored [{key:b}] -> [{value_mapped:>64b}] = [{}] ({})",
+                    &value.probability, &value.floor
                 );
-                result.insert(0, floor_a);
-                result
+                value_mapped
+            } else if let Some(m) = mapped_parent_option {
+                m
+            } else {
+                panic!("Mapped parent option is neither None nor Some: {mapped_parent_option:?}")
             }
+        };
+        let value = self.values[&mapped_root];
+        trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
+        if value.floor >= floor {
+            value
+        } else if level.descend().is_ok() {
+            let child = (root << 1) | next_bit;
+            self.find_mapped(child, level, mapped, floor)
+        } else {
+            value
         }
-    } else {
-        panic!()
     }
 }
 
-fn int_part(r: Rational) -> u64 {
-    r.mixed_fraction().0 as u64
+const SCALE_INT: u64 = 1u64 << f64::MANTISSA_DIGITS;
+const SCALE_FLOAT: f64 = SCALE_INT as f64;
+
+fn map_probability(probability: Rational) -> u64 {
+    debug_assert!(
+        probability >= Rational::zero(),
+        "{probability} is not at least zero"
+    );
+    debug_assert!(
+        probability <= Rational::new(1, 2),
+        "{probability} is not at most one half"
+    );
+    let p = probability.decimal_value();
+    let mapped_float = 1.0 + (1.0 - 2.0 * p).acos() / PI; // ∈ [1, 2]
+    let result = (mapped_float * SCALE_FLOAT).floor() as u64;
+    if result >= 2 * SCALE_INT {
+        2 * SCALE_INT - 1
+    } else {
+        result
+    }
+}
+
+fn unmap_probability(mapped_int: u64) -> f64 {
+    let mapped = (mapped_int as f64 / SCALE_FLOAT - 1.0) * PI; // ∈ [0, π)
+    debug_assert!(mapped >= 0.0, "{mapped} is not at least zero");
+    debug_assert!(mapped <= PI, "{mapped} is not at most π");
+    (1.0 - mapped.cos()) / 2.0
+}
+
+fn find_fraction(low: f64, high: f64) -> Rational {
+    if low > high {
+        return find_fraction(high, low);
+    }
+    if low == high {
+        panic!("{low} and {high} are the same")
+    }
+    if low.ceil() <= high {
+        let result = Rational::new(low.ceil() as u64, 1);
+        debug!("{low} ≤ {result} ≤ {high}");
+        return result;
+    }
+    let integer = low.floor();
+    let new_low = low - integer;
+    let new_high = high - integer;
+    let fraction = find_fraction(1.0 / new_high, 1.0 / new_low).inverse();
+    debug!("{low} ≤ {integer} + {fraction} ≤ {high}");
+    Rational::new(integer as u64, 1) + fraction
 }
 
 #[cfg(test)]
@@ -370,63 +317,82 @@ mod test {
         );
     }
 
-    fn test_weight(weight: u64) {
-        info!("Thresholds for {weight}: [");
-        for threshold in get_thresholds(weight) {
-            info!("  {threshold:?}")
-        }
-        info!("]");
-        info!("");
-    }
-
-    const TEST_WEIGHTS: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 48, 100, 1000];
-    // const TEST_WEIGHTS: &[u64] = &[48];
-
     #[test]
-    fn test_weights() {
-        for weight in TEST_WEIGHTS {
-            test_weight(*weight);
+    fn test_fractions() {
+        found_fraction_is_within_bounds(3.5, 4.5);
+        found_fraction_is_within_bounds(0.0, 1.0);
+        found_fraction_is_within_bounds(0.99998, 0.99999);
+        found_fraction_is_within_bounds(0.3181818, 0.3181819);
+        found_fraction_is_within_bounds(0.6249999, 0.6250001);
+    }
+
+    fn found_fraction_is_within_bounds(low: f64, high: f64) {
+        let r = find_fraction(low, high).decimal_value();
+        assert!(low <= r && r <= high, "Expected {low} ≤ {r} ≤ {high}");
+    }
+
+    fn continued_fraction_compute<'a, I>(items: &'a mut I) -> Rational
+    where
+        I: Iterator<Item = &'a u64>,
+    {
+        let first = items.next().unwrap();
+        continued_fraction_compute_rec(*first, items)
+    }
+
+    fn continued_fraction_compute_rec<'a, I>(first: u64, items: &'a mut I) -> Rational
+    where
+        I: Iterator<Item = &'a u64>,
+    {
+        if let Some(item) = items.next() {
+            let frac = Rational::one() / continued_fraction_compute_rec(*item, items);
+            first + frac
+        } else {
+            Rational::new(first, 1)
         }
     }
 
-    fn test_get_rationals(weight: u64) {
-        let rationals = get_rationals(weight);
-        info!("Rationals for weight: {weight}: [");
-        for (w, r) in rationals.segments {
-            info!("  ({w}, {r})");
+    fn continued_fraction_expand_r(
+        a: Rational,
+        b: Rational,
+        include_a: bool,
+        include_b: bool,
+    ) -> Vec<u64> {
+        if a > b {
+            continued_fraction_expand_r(b, a, include_b, include_a)
+        } else if a < b {
+            let ceil_a_rational = a.ceil();
+            let floor_b_rational = b.floor();
+            let candidate_rational = if include_a || (ceil_a_rational > a) {
+                ceil_a_rational
+            } else {
+                ceil_a_rational + 1
+            };
+            let candidate = candidate_rational.mixed_fraction().0 as u64;
+            if candidate_rational <= floor_b_rational && (include_b || candidate_rational < b) {
+                vec![candidate]
+            } else {
+                let floor_a_rational = a.floor();
+                let floor_a = floor_a_rational.mixed_fraction().0 as u64;
+                let inverted_upper_bound = Rational::one() / (b - floor_a_rational);
+                if a <= floor_a_rational {
+                    vec![floor_a, int_part(inverted_upper_bound.floor()) + 1]
+                } else {
+                    let mut result = continued_fraction_expand_r(
+                        inverted_upper_bound,
+                        Rational::one() / (a - floor_a_rational),
+                        include_b,
+                        include_a,
+                    );
+                    result.insert(0, floor_a);
+                    result
+                }
+            }
+        } else {
+            panic!()
         }
-        info!("]");
-        info!("");
     }
 
-    #[test]
-    fn test_get_rationals_for_weights() {
-        for weight in TEST_WEIGHTS {
-            test_get_rationals(*weight);
-        }
-    }
-
-    fn test_get_interval_specs(weight: u64) {
-        let interval_specs = get_interval_specs(weight);
-        info!("Interval specifications for {weight}: [");
-        for spec in &interval_specs {
-            info!("  {spec:?}");
-        }
-        info!("]");
-        info!("");
-        let summed = interval_specs.iter().fold(vec![], sum_interval_specs);
-        info!("Summed interval specifications for {weight}: [");
-        for spec in summed {
-            info!("  {spec:?}");
-        }
-        info!("]");
-        info!("");
-    }
-
-    #[test]
-    fn get_interval_specs_for_weights() {
-        for weight in TEST_WEIGHTS {
-            test_get_interval_specs(*weight);
-        }
+    fn int_part(r: Rational) -> u64 {
+        r.mixed_fraction().0 as u64
     }
 }
