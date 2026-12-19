@@ -33,7 +33,7 @@ fn main() -> Result<()> {
             } else {
                 let n = count_values[0];
                 let m = count_values[1];
-                let mut probability_estimator = new_probability_estimator();
+                let probability_estimator = new_probability_estimator();
                 let mdl_probability = probability_estimator.find(n, m);
                 info!("Probability for [{n:?} : {m:?}] = [{mdl_probability:?}]")
             }

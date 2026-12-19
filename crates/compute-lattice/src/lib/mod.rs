@@ -1,6 +1,7 @@
-use std::{collections::HashMap, f64::consts::PI, fmt::Debug};
+use std::{f64::consts::PI, fmt::Debug};
 
 use anyhow::{Result, anyhow};
+use lock_free::hashmap_ultra::UltraHashMap;
 use log::{debug, trace};
 use rational::Rational;
 
@@ -37,9 +38,8 @@ impl MdlProbability for MdlProbabilityValue {
     }
 }
 
-pub trait ProbabilityEstimator {
-    fn new() -> Self;
-    fn find(&mut self, n: u64, m: u64) -> impl MdlProbability;
+pub trait ProbabilityEstimator: Send + Sync {
+    fn find(&self, n: u64, m: u64) -> impl MdlProbability;
 }
 
 pub fn new_probability_estimator() -> impl ProbabilityEstimator {
@@ -47,8 +47,16 @@ pub fn new_probability_estimator() -> impl ProbabilityEstimator {
 }
 
 struct SparseProbabilityTree {
-    nodes: HashMap<u64, u64>,
-    values: HashMap<u64, MdlProbabilityValue>,
+    nodes: UltraHashMap<u64, u64>,
+    values: UltraHashMap<u64, MdlProbabilityValue>,
+}
+
+impl SparseProbabilityTree {
+    fn new() -> Self {
+        let nodes = UltraHashMap::new();
+        let values = UltraHashMap::new();
+        SparseProbabilityTree { nodes, values }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -84,13 +92,7 @@ impl Level {
 }
 
 impl ProbabilityEstimator for SparseProbabilityTree {
-    fn new() -> Self {
-        let nodes = HashMap::new();
-        let values = HashMap::new();
-        SparseProbabilityTree { nodes, values }
-    }
-
-    fn find(&mut self, n: u64, m: u64) -> impl MdlProbability {
+    fn find(&self, n: u64, m: u64) -> impl MdlProbability {
         if n == m {
             return MdlProbabilityValue {
                 probability: Rational::new(1, 2),
@@ -109,7 +111,7 @@ impl ProbabilityEstimator for SparseProbabilityTree {
 }
 
 impl SparseProbabilityTree {
-    fn find_non_trivial(&mut self, n: u64, w: u64) -> MdlProbabilityValue {
+    fn find_non_trivial(&self, n: u64, w: u64) -> MdlProbabilityValue {
         let probability = Rational::new(n, w);
         let mapped = map_probability(probability);
         let mut level = Level::new();
@@ -128,7 +130,7 @@ impl SparseProbabilityTree {
     }
 
     fn find_mapped(
-        &mut self,
+        &self,
         root: u64,
         level: &mut Level,
         mapped: u64,
@@ -140,14 +142,14 @@ impl SparseProbabilityTree {
         trace!("Mask:         [{mask:>64b}]");
         trace!("Mapped:       [{mapped:>64b}]");
         let mapped_root = if let Some(mapped) = self.nodes.get(&root) {
-            *mapped
+            mapped
         } else {
             let parent = root >> 1;
             trace!("Lookup parent: [{parent:b}]");
-            let mapped_parent_option = self.nodes.get(&parent).map(Clone::clone);
+            let mapped_parent_option = self.nodes.get(&parent);
             let (parent_bit, _parent_floor) = if let Some(mapped_parent) = mapped_parent_option {
                 let b = (mapped_parent & mask != 0) as u64;
-                let parent_value = self.values[&mapped_parent];
+                let parent_value = self.values.get(&mapped_parent).unwrap();
                 if b == next_bit {
                     self.nodes.insert(root << 1 + next_bit, mapped_parent);
                 }
@@ -196,7 +198,7 @@ impl SparseProbabilityTree {
                 panic!("Mapped parent option is neither None nor Some: {mapped_parent_option:?}")
             }
         };
-        let value = self.values[&mapped_root];
+        let value = self.values.get(&mapped_root).unwrap();
         trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
         if value.floor >= floor {
             value
@@ -288,7 +290,7 @@ mod test {
         let head_length = f64::MANTISSA_DIGITS as u64 - level.tail_length;
         let start = 1 << head_length;
         let end = 2 * start;
-        let mut probability_tree = SparseProbabilityTree::new();
+        let probability_tree = SparseProbabilityTree::new();
         let mut previous_p = Rational::zero();
         for root in start..end {
             let mut level_cursor = level.clone();

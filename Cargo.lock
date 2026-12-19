@@ -149,6 +149,7 @@ dependencies = [
  "anyhow",
  "clap",
  "env_logger",
+ "lock-free",
  "log",
  "rational",
  "test-log",
@@ -289,6 +290,12 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "lock-free"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5de9344a228a711692e202ff830cfa566f1ed214dc5b0f38c2e8f7ab06da8315"
 
 [[package]]
 name = "log"
