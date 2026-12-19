@@ -4,6 +4,13 @@ set -e
 
 BIN="$(cd "$(dirname "$0")" ; pwd)"
 
+CARGO_RUN_FLAGS=()
+if [[ ".$1" == '.--release' ]]
+then
+    CARGO_RUN_FLAGS+=(--release)
+    shift
+fi
+
 RUST_LOG='info'
 if [[ ".$1" == '.--debug' ]]
 then
@@ -17,4 +24,4 @@ fi
 
 export RUST_LOG
 export RUST_BACKTRACE=1
-cargo run -- "$@"
+cargo run "${CARGO_RUN_FLAGS[@]}" -- "$@"

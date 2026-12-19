@@ -1,17 +1,34 @@
-use std::env;
+use std::{
+    env,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::Result;
 use clap::Parser;
-use compute_lattice::{ProbabilityEstimator, new_probability_estimator};
-use log::info;
+use compute_lattice::{MdlProbability, ProbabilityEstimator, new_probability_estimator};
+use log::{info, warn};
+use primes::PrimeSet;
+use rand::RngExt;
+use rational::Rational;
 
-use crate::Command::COMPUTE;
+use crate::Command::{BENCHMARK, COMPUTE};
 
 /// Compute a lattice of probabilities for a multinomial distribution
 #[derive(Parser, Debug)]
 enum Command {
     /// Compute the probabilities for the given distribution
     COMPUTE { counts: Vec<u64> },
+    BENCHMARK {
+        /// Delay each thread with a random duration
+        #[arg(short, long)]
+        delay: bool,
+
+        #[arg(short, long)]
+        cycles: Option<usize>,
+
+        thread_count: Option<usize>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -38,7 +55,57 @@ fn main() -> Result<()> {
                 info!("Probability for [{n:?} : {m:?}] = [{mdl_probability:?}]")
             }
         }
+        BENCHMARK {
+            thread_count,
+            cycles,
+            delay,
+            ..
+        } => {
+            let probability_estimator = Arc::new(new_probability_estimator());
+            let iterations = cycles.unwrap_or(10);
+            let threads = thread_count.unwrap_or_else(num_cpus::get);
+            info!("Benchmark: [{threads}] threads times [{iterations}] cycles");
+            let mut join_handles = vec![];
+            for c in 1..=threads {
+                let estimator = probability_estimator.clone();
+                let h = std::thread::spawn(move || run_thread(estimator, c, iterations, delay));
+                join_handles.push(h);
+            }
+            for h in join_handles {
+                if let Err(e) = h.join() {
+                    warn!("Error joining thread: [{e:?}]")
+                }
+            }
+            info!("Stop benchmark");
+        }
     }
 
     Ok(())
+}
+
+fn run_thread(estimator: Arc<impl ProbabilityEstimator>, c: usize, cycles: usize, delay: bool) {
+    info!("Start thread: [{c}]");
+    if delay {
+        let millis = rand::rng().random_range(500..1000);
+        info!("Wait for {millis}ms");
+        std::thread::sleep(Duration::from_millis(millis));
+        info!("Begin: [{c}]");
+    }
+    let start = SystemTime::now();
+    let p_c = primes::Sieve::new().iter().skip(c).next().unwrap();
+    let p = 1.0 / (p_c as f64).sqrt();
+    let mut n = 1;
+    let mut m = 1;
+    let mut f = Rational::new(1, 2);
+    for w in 1..cycles {
+        n = (p * 100.0 * w as f64) as u64;
+        m = ((1.0 - p) * 1000.0) as u64;
+        let estimate = estimator.find(n, m);
+        f = estimate.probability();
+    }
+    if let Ok(duration) = SystemTime::now().duration_since(start) {
+        info!("Elapsed time: [{duration:?}]");
+    }
+    info!("Estimate: sqrt({p_c}) ~ [{p}] ~ [{n} : {m}] -> [{f}]");
+    info!("Stop thread: [{c}]");
 }

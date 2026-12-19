@@ -2,7 +2,7 @@ use std::{f64::consts::PI, fmt::Debug};
 
 use anyhow::{Result, anyhow};
 use lock_free::hashmap_ultra::UltraHashMap;
-use log::{debug, trace};
+use log::{debug, error, trace};
 use rational::Rational;
 
 pub trait MdlProbability: Debug {
@@ -53,8 +53,8 @@ struct SparseProbabilityTree {
 
 impl SparseProbabilityTree {
     fn new() -> Self {
-        let nodes = UltraHashMap::new();
-        let values = UltraHashMap::new();
+        let nodes = UltraHashMap::with_capacity(1 << 20);
+        let values = UltraHashMap::with_capacity(1 << 20);
         SparseProbabilityTree { nodes, values }
     }
 }
@@ -114,6 +114,7 @@ impl SparseProbabilityTree {
     fn find_non_trivial(&self, n: u64, w: u64) -> MdlProbabilityValue {
         let probability = Rational::new(n, w);
         let mapped = map_probability(probability);
+        trace!("Mapped probability: [{mapped:>64b}]");
         let mut level = Level::new();
         let confidence = if w > 0 {
             let margin = w.isqrt();
@@ -148,15 +149,22 @@ impl SparseProbabilityTree {
             trace!("Lookup parent: [{parent:b}]");
             let mapped_parent_option = self.nodes.get(&parent);
             let (parent_bit, _parent_floor) = if let Some(mapped_parent) = mapped_parent_option {
+                trace!("Mapped parent [{mapped_parent:>64b}]");
                 let b = (mapped_parent & mask != 0) as u64;
-                let parent_value = self.values.get(&mapped_parent).unwrap();
-                if b == next_bit {
-                    self.nodes.insert(root << 1 + next_bit, mapped_parent);
+                if let Some(parent_value) = self.values.get(&mapped_parent) {
+                    trace!("Value for mapped key [{}]", parent_value.probability);
+                    if b == next_bit {
+                        self.nodes.insert((root << 1) | next_bit, mapped_parent);
+                    }
+                    (b, parent_value.floor)
+                } else {
+                    error!("Missing value for mapped key [{mapped_parent:>64b}]");
+                    panic!("Missing value for mapped key [{mapped_parent:>64b}]");
                 }
-                (b, parent_value.floor)
             } else {
                 (1, 1)
             };
+            trace!("Parent bit: [{parent_bit}]");
             if mapped_parent_option.is_none() || parent_bit != next_bit {
                 let key = (root << 1) | next_bit;
                 let head_mask = level.head_mask;
@@ -179,10 +187,17 @@ impl SparseProbabilityTree {
                     description_length: 2.0 * (key as f64).log2(),
                 };
                 let value_mapped = map_probability(probability);
+                trace!("Value mapped: [{value_mapped:>64b}]");
                 self.values.insert(value_mapped, value);
                 let mut store_level = level.clone();
                 loop {
-                    self.nodes.insert(key, value_mapped);
+                    let cursor = value_mapped >> store_level.tail_length;
+                    trace!(
+                        "Insert value mapped into   [{:b}]: [{}]",
+                        cursor, store_level.tail_length
+                    );
+                    self.nodes.insert(cursor, value_mapped);
+                    trace!("Inserted value mapped into [{:b}]", cursor);
                     if store_level.descend().is_err() {
                         break;
                     }
