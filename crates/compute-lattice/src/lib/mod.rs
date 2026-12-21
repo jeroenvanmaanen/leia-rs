@@ -14,7 +14,7 @@ pub trait MdlProbability: Debug {
 struct MdlProbabilityValue {
     probability: Rational,
     floor: u64,
-    index: usize,
+    index: u64,
     description_length: f64,
 }
 
@@ -103,6 +103,15 @@ fn mdl_half() -> MdlProbabilityValue {
     }
 }
 
+fn mdl_zero() -> MdlProbabilityValue {
+    MdlProbabilityValue {
+        probability: Rational::zero(),
+        floor: 0,
+        index: 1,
+        description_length: 2.0,
+    }
+}
+
 impl ProbabilityEstimator for SparseProbabilityTree {
     fn find(&self, n: u64, m: u64) -> impl MdlProbability {
         if n == m {
@@ -119,6 +128,9 @@ impl ProbabilityEstimator for SparseProbabilityTree {
 
 impl SparseProbabilityTree {
     fn find_non_trivial(&self, n: u64, w: u64) -> MdlProbabilityValue {
+        if n == 0 {
+            return mdl_zero();
+        }
         let probability = Rational::new(n, w);
         let mapped = map_probability(probability);
         trace!("Mapped probability: [{mapped:>64b}]");
@@ -162,28 +174,31 @@ impl SparseProbabilityTree {
                 mapped
             } else {
                 let parent = root >> 1;
+                let child = root << 1 | next_bit;
                 trace!("Lookup parent: [{parent:b}]");
                 let mapped_parent_option = self.nodes.get(&parent).map(|v| *v);
-                let (parent_bit, _parent_floor) = if let Some(mapped_parent) = mapped_parent_option
-                {
+                let parent_bit = if let Some(mapped_parent) = mapped_parent_option {
                     trace!("Mapped parent [{mapped_parent:>64b}]");
                     let b = (mapped_parent & mask != 0) as u64;
                     if let Some(parent_value) = self.values.get(&mapped_parent) {
                         trace!("Value for mapped key [{}]", parent_value.probability);
                         if b == next_bit {
-                            self.nodes.insert((root << 1) | next_bit, mapped_parent);
+                            self.nodes.insert(child, mapped_parent);
                         }
-                        (b, parent_value.floor)
+                        b
                     } else {
                         error!("Missing value for mapped key [{mapped_parent:>64b}]");
                         panic!("Missing value for mapped key [{mapped_parent:>64b}]");
                     }
                 } else {
-                    (1, 1)
+                    1
                 };
                 trace!("Parent bit: [{parent_bit}]");
-                if mapped_parent_option.is_none() || parent_bit != next_bit {
-                    let key = (root << 1) | next_bit;
+                if let Some(m) = mapped_parent_option
+                    && parent_bit == next_bit
+                {
+                    m
+                } else {
                     let head_mask = level.head_mask;
                     let head_mapped = mapped & head_mask;
                     let left_mapped = head_mapped | (mask >> 2);
@@ -210,8 +225,8 @@ impl SparseProbabilityTree {
                     let value = MdlProbabilityValue {
                         probability,
                         floor: level_floor,
-                        index: 0,
-                        description_length: 2.0 * (key as f64).log2(),
+                        index: child,
+                        description_length: 2.0 + 2.0 * (child as f64).log2(),
                     };
                     let value_mapped = map_probability(probability);
                     trace!("Value mapped: [{value_mapped:>64b}]");
@@ -230,16 +245,10 @@ impl SparseProbabilityTree {
                         }
                     }
                     trace!(
-                        "Stored [{key:b}] -> [{value_mapped:>64b}] = [{}] ({})",
+                        "Stored [{child:b}] -> [{value_mapped:>64b}] = [{}] ({})",
                         &value.probability, &value.floor
                     );
                     value_mapped
-                } else if let Some(m) = mapped_parent_option {
-                    m
-                } else {
-                    panic!(
-                        "Mapped parent option is neither None nor Some: {mapped_parent_option:?}"
-                    )
                 }
             };
             let value = *self.values.get(&mapped_root).unwrap();
