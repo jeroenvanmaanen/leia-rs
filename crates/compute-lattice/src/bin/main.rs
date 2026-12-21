@@ -101,9 +101,10 @@ fn run_thread(estimator: Arc<impl ProbabilityEstimator>, c: usize, cycles: usize
     let mut n = 1;
     let mut m = 1;
     let mut f = Rational::new(1, 2);
-    for w in 1..cycles {
-        n = (p * 100.0 * w as f64) as u64;
-        m = ((1.0 - p) * 1000.0) as u64;
+    for i in 1..cycles {
+        let w = i as f64 * 100.0;
+        n = (w * p) as u64;
+        m = (w * (1.0 - p)) as u64;
         let estimate = estimator.find(n, m);
         f = estimate.probability();
     }

@@ -2,7 +2,7 @@ use std::{f64::consts::PI, fmt::Debug};
 
 use anyhow::{Result, anyhow};
 use chashmap::CHashMap;
-use log::{debug, error, trace};
+use log::{debug, error, trace, warn};
 use rational::Rational;
 
 pub trait MdlProbability: Debug {
@@ -91,15 +91,19 @@ impl Level {
     }
 }
 
+fn mdl_half() -> MdlProbabilityValue {
+    MdlProbabilityValue {
+        probability: Rational::new(1, 2),
+        floor: 0,
+        index: 0,
+        description_length: 1.0,
+    }
+}
+
 impl ProbabilityEstimator for SparseProbabilityTree {
     fn find(&self, n: u64, m: u64) -> impl MdlProbability {
         if n == m {
-            return MdlProbabilityValue {
-                probability: Rational::new(1, 2),
-                floor: 0,
-                index: 0,
-                description_length: 1.0,
-            };
+            return mdl_half();
         }
         let w = n + m;
         if n < m {
@@ -132,97 +136,121 @@ impl SparseProbabilityTree {
 
     fn find_mapped(
         &self,
-        root: u64,
+        mut root: u64,
         level: &mut Level,
         mapped: u64,
         floor: u64,
     ) -> MdlProbabilityValue {
-        let mask = level.mask;
-        let next_bit = (root == 0 || (mapped & mask) != 0) as u64;
-        debug!("Find mapped:  [{root:b}] [{floor}] [{next_bit}]");
-        trace!("Mask:         [{mask:>64b}]");
-        trace!("Mapped:       [{mapped:>64b}]");
-        let mapped_root = if let Some(mapped) = self.nodes.get(&root).map(|v| *v) {
-            mapped
-        } else {
-            let parent = root >> 1;
-            trace!("Lookup parent: [{parent:b}]");
-            let mapped_parent_option = self.nodes.get(&parent).map(|v| *v);
-            let (parent_bit, _parent_floor) = if let Some(mapped_parent) = mapped_parent_option {
-                trace!("Mapped parent [{mapped_parent:>64b}]");
-                let b = (mapped_parent & mask != 0) as u64;
-                if let Some(parent_value) = self.values.get(&mapped_parent) {
-                    trace!("Value for mapped key [{}]", parent_value.probability);
-                    if b == next_bit {
-                        self.nodes.insert((root << 1) | next_bit, mapped_parent);
-                    }
-                    (b, parent_value.floor)
-                } else {
-                    error!("Missing value for mapped key [{mapped_parent:>64b}]");
-                    panic!("Missing value for mapped key [{mapped_parent:>64b}]");
-                }
-            } else {
-                (1, 1)
-            };
-            trace!("Parent bit: [{parent_bit}]");
-            if mapped_parent_option.is_none() || parent_bit != next_bit {
-                let key = (root << 1) | next_bit;
-                let head_mask = level.head_mask;
-                let head_mapped = mapped & head_mask;
-                let left_mapped = head_mapped | (mask >> 2);
-                let right_mapped = left_mapped | (mask >> 1);
-                trace!("Head mask:    [{head_mask:>64b}]");
-                trace!("Head mapped:  [{head_mapped:>64b}]");
-                trace!("Left mapped:  [{left_mapped:>64b}]");
-                trace!("Right mapped: [{right_mapped:>64b}]");
-                let left_probability = unmap_probability(left_mapped);
-                let right_probability = unmap_probability(right_mapped);
-                let probability = find_fraction(left_probability, right_probability);
-                let new_floor = f64::MANTISSA_DIGITS as u64 - level.tail_length;
-                trace!("Probability:  [{probability}] [{new_floor}]");
-                let value = MdlProbabilityValue {
-                    probability,
-                    floor: new_floor,
-                    index: 0,
-                    description_length: 2.0 * (key as f64).log2(),
-                };
-                let value_mapped = map_probability(probability);
-                trace!("Value mapped: [{value_mapped:>64b}]");
-                self.values.insert(value_mapped, value);
-                let mut store_level = level.clone();
-                loop {
-                    let cursor = value_mapped >> store_level.tail_length;
-                    trace!(
-                        "Insert value mapped into   [{:b}]: [{}]",
-                        cursor, store_level.tail_length
-                    );
-                    self.nodes.insert(cursor, value_mapped);
-                    trace!("Inserted value mapped into [{:b}]", cursor);
-                    if store_level.descend().is_err() {
-                        break;
-                    }
-                }
-                trace!(
-                    "Stored [{key:b}] -> [{value_mapped:>64b}] = [{}] ({})",
-                    &value.probability, &value.floor
+        let mut previous = mdl_half();
+        loop {
+            let mask = level.mask;
+            if mask < 4 {
+                let previous_floor = previous.floor;
+                warn!(
+                    "Exceeded precision; mask: [{mask}] [{previous_floor}] [{root:b}] [{mapped:b}] [{floor}]"
                 );
-                value_mapped
-            } else if let Some(m) = mapped_parent_option {
-                m
-            } else {
-                panic!("Mapped parent option is neither None nor Some: {mapped_parent_option:?}")
+                return previous;
             }
-        };
-        let value = *self.values.get(&mapped_root).unwrap();
-        trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
-        if value.floor >= floor {
-            value
-        } else if level.descend().is_ok() {
-            let child = (root << 1) | next_bit;
-            let result = self.find_mapped(child, level, mapped, floor);
-            if result.floor > floor { value } else { result }
-        } else {
-            value
+            let next_bit = (root == 0 || (mapped & mask) != 0) as u64;
+            debug!("Find mapped:  [{root:b}] [{floor}] [{next_bit}]");
+            trace!("Mask:         [{mask:>64b}]");
+            trace!("Mapped:       [{mapped:>64b}]");
+            let mapped_root = if let Some(mapped) = self.nodes.get(&root).map(|v| *v) {
+                mapped
+            } else {
+                let parent = root >> 1;
+                trace!("Lookup parent: [{parent:b}]");
+                let mapped_parent_option = self.nodes.get(&parent).map(|v| *v);
+                let (parent_bit, _parent_floor) = if let Some(mapped_parent) = mapped_parent_option
+                {
+                    trace!("Mapped parent [{mapped_parent:>64b}]");
+                    let b = (mapped_parent & mask != 0) as u64;
+                    if let Some(parent_value) = self.values.get(&mapped_parent) {
+                        trace!("Value for mapped key [{}]", parent_value.probability);
+                        if b == next_bit {
+                            self.nodes.insert((root << 1) | next_bit, mapped_parent);
+                        }
+                        (b, parent_value.floor)
+                    } else {
+                        error!("Missing value for mapped key [{mapped_parent:>64b}]");
+                        panic!("Missing value for mapped key [{mapped_parent:>64b}]");
+                    }
+                } else {
+                    (1, 1)
+                };
+                trace!("Parent bit: [{parent_bit}]");
+                if mapped_parent_option.is_none() || parent_bit != next_bit {
+                    let key = (root << 1) | next_bit;
+                    let head_mask = level.head_mask;
+                    let head_mapped = mapped & head_mask;
+                    let left_mapped = head_mapped | (mask >> 2);
+                    let right_mapped = left_mapped | (mask >> 1);
+                    if left_mapped == right_mapped {
+                        warn!("Left mapped is the same as right mapped");
+                        return previous;
+                    }
+                    trace!("Head mask:    [{head_mask:>64b}]");
+                    trace!("Head mapped:  [{head_mapped:>64b}]");
+                    trace!("Left mapped:  [{left_mapped:>64b}]");
+                    trace!("Right mapped: [{right_mapped:>64b}]");
+                    let left_probability = unmap_probability(left_mapped);
+                    let right_probability = unmap_probability(right_mapped);
+                    if left_probability == right_probability {
+                        warn!(
+                            "Left probability is the same as right probability: [{left_mapped:>64b}] [{right_mapped:>64b}]"
+                        );
+                        return previous;
+                    }
+                    let probability = find_fraction(left_probability, right_probability);
+                    let new_floor = f64::MANTISSA_DIGITS as u64 - level.tail_length;
+                    trace!("Probability:  [{probability}] [{new_floor}]");
+                    let value = MdlProbabilityValue {
+                        probability,
+                        floor: new_floor,
+                        index: 0,
+                        description_length: 2.0 * (key as f64).log2(),
+                    };
+                    let value_mapped = map_probability(probability);
+                    trace!("Value mapped: [{value_mapped:>64b}]");
+                    self.values.insert(value_mapped, value);
+                    let mut store_level = level.clone();
+                    loop {
+                        let cursor = value_mapped >> store_level.tail_length;
+                        trace!(
+                            "Insert value mapped into   [{:b}]: [{}]",
+                            cursor, store_level.tail_length
+                        );
+                        self.nodes.insert(cursor, value_mapped);
+                        trace!("Inserted value mapped into [{:b}]", cursor);
+                        if store_level.descend().is_err() {
+                            break;
+                        }
+                    }
+                    trace!(
+                        "Stored [{key:b}] -> [{value_mapped:>64b}] = [{}] ({})",
+                        &value.probability, &value.floor
+                    );
+                    value_mapped
+                } else if let Some(m) = mapped_parent_option {
+                    m
+                } else {
+                    panic!(
+                        "Mapped parent option is neither None nor Some: {mapped_parent_option:?}"
+                    )
+                }
+            };
+            let value = *self.values.get(&mapped_root).unwrap();
+            trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
+            if value.floor > floor {
+                return previous;
+            } else if value.floor == floor {
+                return value;
+            } else if level.descend().is_ok() {
+                previous = value;
+                root = (root << 1) | next_bit;
+            } else {
+                return value;
+            }
         }
     }
 }
@@ -272,6 +300,7 @@ fn find_fraction(low: f64, high: f64) -> Rational {
     debug!("{low} ≤ {fraction} ≤ {high}");
     fraction
 }
+
 fn find_fraction_recursive(low: f64, high: f64) -> Rational {
     debug_assert!(low <= high);
     if low == high {
