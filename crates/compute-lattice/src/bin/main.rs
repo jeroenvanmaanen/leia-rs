@@ -6,8 +6,10 @@ use std::{
 
 use anyhow::Result;
 use clap::Parser;
-use compute_lattice::{MdlProbability, ProbabilityEstimator, new_probability_estimator};
-use log::{info, warn};
+use compute_lattice::{
+    CheaperError, MdlProbability, ProbabilityEstimator, new_probability_estimator,
+};
+use log::{info, trace, warn};
 use primes::PrimeSet;
 use rand::RngExt;
 use rational::Rational;
@@ -42,19 +44,7 @@ fn main() -> Result<()> {
         COMPUTE {
             counts: count_values,
             ..
-        } => {
-            if count_values.len() < 1 {
-                info!("Empty distribution");
-            } else if count_values.len() < 2 {
-                info!("Singleton distribution: p = 1");
-            } else {
-                let n = count_values[0];
-                let m = count_values[1];
-                let probability_estimator = new_probability_estimator();
-                let mdl_probability = probability_estimator.find(n, m)?;
-                info!("Probability for [{n:?} : {m:?}] = [{mdl_probability:?}]")
-            }
-        }
+        } => compute(count_values)?,
         BENCHMARK {
             thread_count,
             cycles,
@@ -100,6 +90,36 @@ fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn compute(count_values: Vec<u64>) -> Result<()> {
+    if count_values.len() < 1 {
+        info!("Empty distribution");
+    } else if count_values.len() < 2 {
+        info!("Singleton distribution: p = 1");
+    } else {
+        let n = count_values[0];
+        let m = count_values[1];
+        let probability_estimator = new_probability_estimator();
+        let mdl_probability = probability_estimator.find(n, m)?;
+        info!("Probability for [{n:?} : {m:?}] = [{mdl_probability:?}]");
+        cheaper(&probability_estimator, &mdl_probability)?;
+    }
+    Ok(())
+}
+
+fn cheaper<E: ProbabilityEstimator, P: MdlProbability>(
+    estimator: &E,
+    mdl_probability: &P,
+) -> Result<()> {
+    if mdl_probability.is_cheapest() {
+        return Ok(());
+    }
+    trace!("Not cheapest: [{:b}]", mdl_probability.index());
+    let cheaper_mdl_probability = estimator.find_cheaper(mdl_probability)?;
+    info!("Cheaper: [{cheaper_mdl_probability:?}]");
+    cheaper(estimator, &cheaper_mdl_probability)?;
     Ok(())
 }
 

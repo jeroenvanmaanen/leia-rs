@@ -8,6 +8,10 @@ use rational::Rational;
 pub trait MdlProbability: Debug {
     fn probability(&self) -> Rational;
     fn description_length(&self) -> f64;
+    fn index(&self) -> u64;
+    fn is_cheapest(&self) -> bool {
+        self.index() <= 1
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,10 +40,14 @@ impl MdlProbability for MdlProbabilityValue {
     fn description_length(&self) -> f64 {
         self.description_length
     }
+    fn index(&self) -> u64 {
+        self.index
+    }
 }
 
 pub trait ProbabilityEstimator: Send + Sync {
     fn find(&self, n: u64, m: u64) -> Result<impl MdlProbability, EstimationError>;
+    fn find_cheaper<P: MdlProbability>(&self, p: &P) -> Result<impl MdlProbability, CheaperError>;
 }
 
 pub fn new_probability_estimator() -> impl ProbabilityEstimator {
@@ -55,6 +63,23 @@ impl SparseProbabilityTree {
     fn new() -> Self {
         let nodes = CHashMap::new();
         let values = CHashMap::new();
+
+        let mdl_zero = mdl_zero();
+        let mdl_half = mdl_half();
+        let mapped_zero = map_probability(mdl_zero.probability);
+        let mapped_half = map_probability(mdl_half.probability);
+        values.insert(mapped_zero, mdl_zero);
+        values.insert(mapped_half, mdl_half);
+        nodes.insert(1, mapped_half);
+        let mut left = 1;
+        let mut right = 1;
+        while left <= u64::MAX >> 1 {
+            left = left << 1;
+            right = (right << 1) | 1;
+            nodes.insert(left, mapped_zero);
+            nodes.insert(right, mapped_half);
+        }
+
         SparseProbabilityTree { nodes, values }
     }
 }
@@ -71,7 +96,7 @@ struct Level {
 impl Level {
     fn new() -> Self {
         let mask = SCALE_INT;
-        let tail_mask = mask - 1;
+        let tail_mask = (mask << 1) - 1;
         Level {
             mask,
             tail_mask,
@@ -98,7 +123,7 @@ fn mdl_half() -> MdlProbabilityValue {
     MdlProbabilityValue {
         probability: Rational::new(1, 2),
         floor: 0,
-        index: 0,
+        index: 1,
         description_length: 1.0,
     }
 }
@@ -106,8 +131,8 @@ fn mdl_half() -> MdlProbabilityValue {
 fn mdl_zero() -> MdlProbabilityValue {
     MdlProbabilityValue {
         probability: Rational::zero(),
-        floor: 0,
-        index: 1,
+        floor: 1,
+        index: 2,
         description_length: 2.0,
     }
 }
@@ -124,6 +149,36 @@ impl ProbabilityEstimator for SparseProbabilityTree {
             self.find_non_trivial(m, w)
         }
     }
+
+    fn find_cheaper<P: MdlProbability>(&self, p: &P) -> Result<impl MdlProbability, CheaperError> {
+        let index = p.index();
+        if index < 1 {
+            return Err(e!(CheaperError::AtCheapestError));
+        }
+        let mut cursor = index;
+        while cursor > 1 {
+            cursor >>= 1;
+            trace!("Find cheaper: [{index:b}]: [{cursor:b}]");
+            let mapped = *self
+                .nodes
+                .get(&cursor)
+                .ok_or(e!(CheaperError::NotFoundError))?;
+            let cheaper = *self
+                .values
+                .get(&mapped)
+                .ok_or(e!(CheaperError::NotFoundError))?;
+            if cheaper.index == index {
+                continue;
+            }
+            let probability = p.probability();
+            if probability > Rational::one() - probability {
+                return Ok(cheaper.flipped());
+            } else {
+                return Ok(cheaper);
+            }
+        }
+        Err(e!(CheaperError::AtCheapestError))
+    }
 }
 
 impl SparseProbabilityTree {
@@ -133,8 +188,14 @@ impl SparseProbabilityTree {
         }
         let probability = Rational::new(n, w);
         let mapped = map_probability(probability);
-        trace!("Mapped probability: [{mapped:>64b}]");
+        trace!("Mapped prob.: [{mapped:>64b}]");
         let mut level = Level::new();
+        level.descend().map_err(|e| {
+            e!(EstimationError::PrecisionError {
+                best_estimation: Box::new(mdl_half()),
+                source: e,
+            })
+        })?;
         let confidence = if w > 0 {
             let margin = w.isqrt();
             w - margin
@@ -146,7 +207,7 @@ impl SparseProbabilityTree {
             .and_then(|i| i.checked_sub(1))
             .unwrap_or(0) as u64;
         debug!("Floor: [{floor}]");
-        self.find_mapped(0, &mut level, mapped, floor)
+        self.find_mapped(1, &mut level, mapped, floor)
     }
 
     fn find_mapped(
@@ -204,8 +265,8 @@ impl SparseProbabilityTree {
                 } else {
                     let head_mask = level.head_mask;
                     let head_mapped = mapped & head_mask;
-                    let left_mapped = head_mapped | (mask >> 2);
-                    let right_mapped = left_mapped | (mask >> 1);
+                    let left_mapped = head_mapped | (mask >> 1);
+                    let right_mapped = left_mapped | mask;
                     if left_mapped == right_mapped {
                         warn!("Left mapped is the same as right mapped");
                         return Err(e!(EstimationError::PrecisionErrorReason {
@@ -240,18 +301,19 @@ impl SparseProbabilityTree {
                     let value_mapped = map_probability(probability);
                     trace!("Value mapped: [{value_mapped:>64b}]");
                     self.values.insert(value_mapped, value);
-                    let mut store_level = level.clone();
+                    let mut tail_length = level.tail_length + 1;
                     loop {
-                        let cursor = value_mapped >> store_level.tail_length;
+                        let cursor = value_mapped >> tail_length;
                         trace!(
                             "Insert value mapped into   [{:b}]: [{}]",
-                            cursor, store_level.tail_length
+                            cursor, tail_length
                         );
                         self.nodes.insert(cursor, value_mapped);
                         trace!("Inserted value mapped into [{:b}]", cursor);
-                        if store_level.descend().is_err() {
+                        if tail_length < 1 {
                             break;
                         }
+                        tail_length -= 1;
                     }
                     trace!(
                         "Stored [{child:b}] -> [{value_mapped:>64b}] = [{}] ({})",
@@ -365,6 +427,12 @@ pub enum PrecisionErrorKind {
 #[stack_error(derive, add_meta)]
 pub enum PrecisionErrorCause {
     DescendError,
+}
+
+#[stack_error(derive, add_meta, std_sources)]
+pub enum CheaperError {
+    AtCheapestError,
+    NotFoundError,
 }
 
 #[cfg(test)]
