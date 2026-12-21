@@ -39,7 +39,7 @@ impl MdlProbability for MdlProbabilityValue {
 }
 
 pub trait ProbabilityEstimator: Send + Sync {
-    fn find(&self, n: u64, m: u64) -> impl MdlProbability;
+    fn find(&self, n: u64, m: u64) -> Result<impl MdlProbability, EstimationError>;
 }
 
 pub fn new_probability_estimator() -> impl ProbabilityEstimator {
@@ -81,9 +81,9 @@ impl Level {
         }
     }
 
-    fn descend(&mut self) -> Result<(), EstimationError> {
+    fn descend(&mut self) -> Result<(), PrecisionErrorCause> {
         if self.tail_length == 0 {
-            return Err(e!(EstimationError::DescendError));
+            return Err(e!(PrecisionErrorCause::DescendError));
         }
         self.mask >>= 1;
         self.tail_mask >>= 1;
@@ -113,13 +113,13 @@ fn mdl_zero() -> MdlProbabilityValue {
 }
 
 impl ProbabilityEstimator for SparseProbabilityTree {
-    fn find(&self, n: u64, m: u64) -> impl MdlProbability {
+    fn find(&self, n: u64, m: u64) -> Result<impl MdlProbability, EstimationError> {
         if n == m {
-            return mdl_half();
+            return Ok(mdl_half());
         }
         let w = n + m;
         if n < m {
-            self.find_non_trivial(n, w).flipped()
+            self.find_non_trivial(n, w).map(|v| v.flipped())
         } else {
             self.find_non_trivial(m, w)
         }
@@ -127,9 +127,9 @@ impl ProbabilityEstimator for SparseProbabilityTree {
 }
 
 impl SparseProbabilityTree {
-    fn find_non_trivial(&self, n: u64, w: u64) -> MdlProbabilityValue {
+    fn find_non_trivial(&self, n: u64, w: u64) -> Result<MdlProbabilityValue, EstimationError> {
         if n == 0 {
-            return mdl_zero();
+            return Ok(mdl_zero());
         }
         let probability = Rational::new(n, w);
         let mapped = map_probability(probability);
@@ -155,7 +155,7 @@ impl SparseProbabilityTree {
         level: &mut Level,
         mapped: u64,
         floor: u64,
-    ) -> MdlProbabilityValue {
+    ) -> Result<MdlProbabilityValue, EstimationError> {
         let mut previous = mdl_half();
         loop {
             let mask = level.mask;
@@ -164,7 +164,10 @@ impl SparseProbabilityTree {
                 warn!(
                     "Exceeded precision; mask: [{mask}] [{previous_floor}] [{root:b}] [{mapped:b}] [{floor}]"
                 );
-                return previous;
+                return Err(e!(EstimationError::PrecisionErrorReason {
+                    best_estimation: Box::new(previous),
+                    kind: PrecisionErrorKind::MaskUnderflow,
+                }));
             }
             let next_bit = (root == 0 || (mapped & mask) != 0) as u64;
             debug!("Find mapped:  [{root:b}] [{floor}] [{next_bit}]");
@@ -205,7 +208,10 @@ impl SparseProbabilityTree {
                     let right_mapped = left_mapped | (mask >> 1);
                     if left_mapped == right_mapped {
                         warn!("Left mapped is the same as right mapped");
-                        return previous;
+                        return Err(e!(EstimationError::PrecisionErrorReason {
+                            best_estimation: Box::new(previous),
+                            kind: PrecisionErrorKind::MappedCollision,
+                        }));
                     }
                     trace!("Head mask:    [{head_mask:>64b}]");
                     trace!("Head mapped:  [{head_mapped:>64b}]");
@@ -217,7 +223,10 @@ impl SparseProbabilityTree {
                         warn!(
                             "Left probability is the same as right probability: [{left_mapped:>64b}] [{right_mapped:>64b}]"
                         );
-                        return previous;
+                        return Err(e!(EstimationError::PrecisionErrorReason {
+                            best_estimation: Box::new(previous),
+                            kind: PrecisionErrorKind::ProbabilityCollision,
+                        }));
                     }
                     let probability = find_fraction(left_probability, right_probability);
                     let level_floor = level.floor;
@@ -254,14 +263,17 @@ impl SparseProbabilityTree {
             let value = *self.values.get(&mapped_root).unwrap();
             trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
             if level.floor > floor {
-                return previous;
+                return Ok(previous);
             } else if value.floor == floor {
-                return value;
-            } else if level.descend().is_ok() {
+                return Ok(value);
+            } else if let Err(e) = level.descend() {
+                return Err(e!(EstimationError::PrecisionError {
+                    best_estimation: Box::new(value),
+                    source: e,
+                }));
+            } else {
                 previous = value;
                 root = (root << 1) | next_bit;
-            } else {
-                return value;
             }
         }
     }
@@ -331,11 +343,27 @@ fn find_fraction_recursive(low: f64, high: f64) -> Rational {
     Rational::new(integer as u64, 1) + fraction
 }
 
-#[stack_error(derive, add_meta)]
+#[stack_error(derive, add_meta, std_sources)]
 pub enum EstimationError {
+    PrecisionErrorReason {
+        best_estimation: Box<dyn MdlProbability + Send + Sync>,
+        kind: PrecisionErrorKind,
+    },
     PrecisionError {
         best_estimation: Box<dyn MdlProbability + Send + Sync>,
+        source: PrecisionErrorCause,
     },
+}
+
+#[derive(Debug)]
+pub enum PrecisionErrorKind {
+    MaskUnderflow,
+    MappedCollision,
+    ProbabilityCollision,
+}
+
+#[stack_error(derive, add_meta)]
+pub enum PrecisionErrorCause {
     DescendError,
 }
 
@@ -346,7 +374,7 @@ mod test {
     use test_log::test;
 
     #[test]
-    fn test_full_level() {
+    fn test_full_level() -> Result<(), EstimationError> {
         let mut level = Level::new();
         for _ in 0..5 {
             level.descend().unwrap();
@@ -366,7 +394,7 @@ mod test {
                     &mut level_cursor,
                     root << level.tail_length,
                     head_length,
-                )
+                )?
                 .probability;
             let mapped = map_probability(p);
             let unmapped = unmap_probability(mapped);
@@ -379,6 +407,7 @@ mod test {
             info!("Full level probability: [{p:?}] ~ [{d:.5}]: [{distance:.5}]");
             previous_p = p;
         }
+        Ok(())
     }
 
     fn test_continued_fraction(

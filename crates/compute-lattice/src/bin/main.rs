@@ -51,7 +51,7 @@ fn main() -> Result<()> {
                 let n = count_values[0];
                 let m = count_values[1];
                 let probability_estimator = new_probability_estimator();
-                let mdl_probability = probability_estimator.find(n, m);
+                let mdl_probability = probability_estimator.find(n, m)?;
                 info!("Probability for [{n:?} : {m:?}] = [{mdl_probability:?}]")
             }
         }
@@ -72,12 +72,28 @@ fn main() -> Result<()> {
                 let h = std::thread::spawn(move || run_thread(estimator, c, iterations, delay));
                 join_handles.push(h);
             }
+            let mut duration_summed = Duration::from_secs(0);
+            let mut duration_count = 0;
             for h in join_handles {
-                if let Err(e) = h.join() {
-                    warn!("Error joining thread: [{e:?}]")
+                match h.join() {
+                    Ok(Ok(duration)) => {
+                        duration_summed += duration;
+                        duration_count += 1;
+                    }
+                    Ok(Err(e)) => {
+                        warn!("Thread exited with error: [{e:?}]")
+                    }
+                    Err(e) => {
+                        warn!("Error joining thread: [{e:?}]")
+                    }
                 }
             }
             info!("Stop benchmark");
+
+            if duration_count > 0 {
+                let duration_average = duration_summed / duration_count;
+                info!("Average duration: [{duration_average:?}]");
+            }
             if let Ok(duration) = SystemTime::now().duration_since(start) {
                 info!("Elapsed time: [{duration:?}]");
             }
@@ -87,7 +103,12 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn run_thread(estimator: Arc<impl ProbabilityEstimator>, c: usize, cycles: usize, delay: bool) {
+fn run_thread(
+    estimator: Arc<impl ProbabilityEstimator>,
+    c: usize,
+    cycles: usize,
+    delay: bool,
+) -> Result<Duration> {
     info!("Start thread: [{c}]");
     if delay {
         let millis = rand::rng().random_range(500..1000);
@@ -95,25 +116,45 @@ fn run_thread(estimator: Arc<impl ProbabilityEstimator>, c: usize, cycles: usize
         std::thread::sleep(Duration::from_millis(millis));
         info!("Begin: [{c}]");
     }
-    let start = SystemTime::now();
     let p_c = primes::Sieve::new().iter().skip(c).next().unwrap();
+    let duration_result = run_cycles(estimator, p_c, cycles);
+    if let Err(e) = &duration_result {
+        warn!("Error in run_cycles: {e}");
+    }
+    info!("Stop thread: [{c}]");
+    duration_result
+}
+
+fn run_cycles(
+    estimator: Arc<impl ProbabilityEstimator>,
+    p_c: u64,
+    cycles: usize,
+) -> Result<Duration> {
     let p = 1.0 / (p_c as f64).sqrt();
+
     let mut n = 1;
     let mut m = 1;
-    let mut f = Rational::new(1, 2);
+    let mut f = Rational::new(n, n + m);
+
+    let start = SystemTime::now();
     for i in 1..=cycles {
         let w = i as f64 * 100.0;
         n = (w * p) as u64;
         m = (w * (1.0 - p)) as u64;
-        let estimate = estimator.find(n, m);
+        let estimate = estimator.find(n, m)?;
         f = estimate.probability();
     }
-    if let Ok(duration) = SystemTime::now().duration_since(start) {
+    let duration_result = SystemTime::now().duration_since(start);
+    if let Ok(duration) = duration_result {
         info!("Elapsed time: [{duration:?}]");
-    }
+        Some(duration)
+    } else {
+        None
+    };
+
     let float_m_over_w = Rational::new(m, n + m).decimal_value();
     let float_f = f.decimal_value();
     let float_diff = (float_m_over_w - float_f).abs();
-    info!("Estimate: sqrt({p_c}) ~ [{p}] ~ [{n} : {m}] -> [{f}] ± [{float_diff}]");
-    info!("Stop thread: [{c}]");
+    info!("Estimate: 1/sqrt({p_c}) ~ [{p}] ~ [{n} : {m}] -> [{f}] ± [{float_diff}]");
+    duration_result.map_err(Into::into)
 }
