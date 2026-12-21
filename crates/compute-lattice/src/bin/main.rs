@@ -65,6 +65,7 @@ fn main() -> Result<()> {
             let iterations = cycles.unwrap_or(10);
             let threads = thread_count.unwrap_or_else(num_cpus::get);
             info!("Benchmark: [{threads}] threads times [{iterations}] cycles");
+            let start = SystemTime::now();
             let mut join_handles = vec![];
             for c in 1..=threads {
                 let estimator = probability_estimator.clone();
@@ -77,6 +78,9 @@ fn main() -> Result<()> {
                 }
             }
             info!("Stop benchmark");
+            if let Ok(duration) = SystemTime::now().duration_since(start) {
+                info!("Elapsed time: [{duration:?}]");
+            }
         }
     }
 
@@ -106,6 +110,9 @@ fn run_thread(estimator: Arc<impl ProbabilityEstimator>, c: usize, cycles: usize
     if let Ok(duration) = SystemTime::now().duration_since(start) {
         info!("Elapsed time: [{duration:?}]");
     }
-    info!("Estimate: sqrt({p_c}) ~ [{p}] ~ [{n} : {m}] -> [{f}]");
+    let float_m_over_w = Rational::new(m, n + m).decimal_value();
+    let float_f = f.decimal_value();
+    let float_diff = (float_m_over_w - float_f).abs();
+    info!("Estimate: sqrt({p_c}) ~ [{p}] ~ [{n} : {m}] -> [{f}] ± [{float_diff}]");
     info!("Stop thread: [{c}]");
 }

@@ -16,9 +16,9 @@ description = "LEIA"
 [workspace.dependencies]
 
 anyhow = "1.0.104"
+chashmap = "2.2.4"
 clap = "4.5.61"
 env_logger = "0.11.11"
-lock-free = "0.1.2"
 log = "0.4.34"
 num = "0.4.3"
 num_cpus = "1.17.0"

@@ -1,7 +1,7 @@
 use std::{f64::consts::PI, fmt::Debug};
 
 use anyhow::{Result, anyhow};
-use lock_free::hashmap_ultra::UltraHashMap;
+use chashmap::CHashMap;
 use log::{debug, error, trace};
 use rational::Rational;
 
@@ -47,14 +47,14 @@ pub fn new_probability_estimator() -> impl ProbabilityEstimator {
 }
 
 struct SparseProbabilityTree {
-    nodes: UltraHashMap<u64, u64>,
-    values: UltraHashMap<u64, MdlProbabilityValue>,
+    nodes: CHashMap<u64, u64>,
+    values: CHashMap<u64, MdlProbabilityValue>,
 }
 
 impl SparseProbabilityTree {
     fn new() -> Self {
-        let nodes = UltraHashMap::with_capacity(1 << 20);
-        let values = UltraHashMap::with_capacity(1 << 20);
+        let nodes = CHashMap::new();
+        let values = CHashMap::new();
         SparseProbabilityTree { nodes, values }
     }
 }
@@ -142,12 +142,12 @@ impl SparseProbabilityTree {
         debug!("Find mapped:  [{root:b}] [{floor}] [{next_bit}]");
         trace!("Mask:         [{mask:>64b}]");
         trace!("Mapped:       [{mapped:>64b}]");
-        let mapped_root = if let Some(mapped) = self.nodes.get(&root) {
+        let mapped_root = if let Some(mapped) = self.nodes.get(&root).map(|v| *v) {
             mapped
         } else {
             let parent = root >> 1;
             trace!("Lookup parent: [{parent:b}]");
-            let mapped_parent_option = self.nodes.get(&parent);
+            let mapped_parent_option = self.nodes.get(&parent).map(|v| *v);
             let (parent_bit, _parent_floor) = if let Some(mapped_parent) = mapped_parent_option {
                 trace!("Mapped parent [{mapped_parent:>64b}]");
                 let b = (mapped_parent & mask != 0) as u64;
@@ -213,7 +213,7 @@ impl SparseProbabilityTree {
                 panic!("Mapped parent option is neither None nor Some: {mapped_parent_option:?}")
             }
         };
-        let value = self.values.get(&mapped_root).unwrap();
+        let value = *self.values.get(&mapped_root).unwrap();
         trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
         if value.floor >= floor {
             value
