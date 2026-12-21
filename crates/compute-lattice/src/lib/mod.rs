@@ -65,17 +65,19 @@ struct Level {
     tail_mask: u64,
     head_mask: u64,
     tail_length: u64,
+    floor: u64,
 }
 
 impl Level {
     fn new() -> Self {
         let mask = SCALE_INT;
-        let tail_mask = SCALE_INT - 1;
+        let tail_mask = mask - 1;
         Level {
             mask,
             tail_mask,
             head_mask: !tail_mask,
             tail_length: f64::MANTISSA_DIGITS as u64,
+            floor: 0,
         }
     }
 
@@ -87,6 +89,7 @@ impl Level {
         self.tail_mask >>= 1;
         self.head_mask = !self.tail_mask;
         self.tail_length -= 1;
+        self.floor += 1;
         return Ok(());
     }
 }
@@ -202,11 +205,11 @@ impl SparseProbabilityTree {
                         return previous;
                     }
                     let probability = find_fraction(left_probability, right_probability);
-                    let new_floor = f64::MANTISSA_DIGITS as u64 - level.tail_length;
-                    trace!("Probability:  [{probability}] [{new_floor}]");
+                    let level_floor = level.floor;
+                    trace!("Probability:  [{probability}] [{level_floor}]");
                     let value = MdlProbabilityValue {
                         probability,
-                        floor: new_floor,
+                        floor: level_floor,
                         index: 0,
                         description_length: 2.0 * (key as f64).log2(),
                     };
@@ -241,7 +244,7 @@ impl SparseProbabilityTree {
             };
             let value = *self.values.get(&mapped_root).unwrap();
             trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
-            if value.floor > floor {
+            if level.floor > floor {
                 return previous;
             } else if value.floor == floor {
                 return value;
