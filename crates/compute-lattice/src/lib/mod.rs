@@ -1,8 +1,8 @@
 use std::{f64::consts::PI, fmt::Debug};
 
-use anyhow::{Result, anyhow};
 use chashmap::CHashMap;
 use log::{debug, error, trace, warn};
+use n0_error::{e, stack_error};
 use rational::Rational;
 
 pub trait MdlProbability: Debug {
@@ -81,9 +81,9 @@ impl Level {
         }
     }
 
-    fn descend(&mut self) -> Result<()> {
+    fn descend(&mut self) -> Result<(), EstimationError> {
         if self.tail_length == 0 {
-            return Err(anyhow!("Trying to descend from the lowest level"));
+            return Err(e!(EstimationError::DescendError));
         }
         self.mask >>= 1;
         self.tail_mask >>= 1;
@@ -329,6 +329,14 @@ fn find_fraction_recursive(low: f64, high: f64) -> Rational {
     let fraction = find_fraction_recursive(1.0 / new_high, 1.0 / new_low).inverse();
     trace!("{low} ≤ {integer} + {fraction} ≤ {high}");
     Rational::new(integer as u64, 1) + fraction
+}
+
+#[stack_error(derive, add_meta)]
+pub enum EstimationError {
+    PrecisionError {
+        best_estimation: Box<dyn MdlProbability + Send + Sync>,
+    },
+    DescendError,
 }
 
 #[cfg(test)]

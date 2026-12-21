@@ -20,6 +20,7 @@ chashmap.workspace = true
 clap = { workspace = true, features = ["derive"] }
 env_logger.workspace = true
 log = { workspace = true, features = ["release_max_level_info"] }
+n0-error.workspace = true
 num_cpus.workspace = true
 primes.workspace = true
 rand.workspace = true
