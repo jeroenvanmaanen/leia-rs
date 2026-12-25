@@ -6,9 +6,7 @@ use std::{
 
 use anyhow::Result;
 use clap::Parser;
-use compute_lattice::{
-    CheaperError, MdlProbability, ProbabilityEstimator, new_probability_estimator,
-};
+use compute_lattice::{MdlProbability, ProbabilityEstimator, new_probability_estimator};
 use log::{info, trace, warn};
 use primes::PrimeSet;
 use rand::RngExt;
