@@ -3,6 +3,7 @@ use std::{f64::consts::PI, fmt::Debug};
 use chashmap::CHashMap;
 use log::{debug, error, trace, warn};
 use n0_error::{e, stack_error};
+use prefix_free::{Describe, U64Description};
 use rational::Rational;
 
 pub trait MdlProbability: Debug {
@@ -23,6 +24,20 @@ struct MdlProbabilityValue {
 }
 
 impl MdlProbabilityValue {
+    fn new(probability: Rational, floor: u64, index: u64) -> Self {
+        let description_length = if index == 0 {
+            1.0
+        } else {
+            let description: U64Description = (index - 1).into();
+            (description.length() + 1) as f64
+        };
+        MdlProbabilityValue {
+            probability,
+            floor,
+            index,
+            description_length,
+        }
+    }
     fn flipped(&self) -> MdlProbabilityValue {
         MdlProbabilityValue {
             probability: Rational::one() - self.probability,
@@ -120,21 +135,11 @@ impl Level {
 }
 
 fn mdl_half() -> MdlProbabilityValue {
-    MdlProbabilityValue {
-        probability: Rational::new(1, 2),
-        floor: 0,
-        index: 1,
-        description_length: 1.0,
-    }
+    MdlProbabilityValue::new(Rational::new(1, 2), 0, 0)
 }
 
 fn mdl_zero() -> MdlProbabilityValue {
-    MdlProbabilityValue {
-        probability: Rational::zero(),
-        floor: 1,
-        index: 2,
-        description_length: 2.0,
-    }
+    MdlProbabilityValue::new(Rational::zero(), 1, 0)
 }
 
 impl ProbabilityEstimator for SparseProbabilityTree {
@@ -292,12 +297,7 @@ impl SparseProbabilityTree {
                     let probability = find_fraction(left_probability, right_probability);
                     let level_floor = level.floor;
                     trace!("Probability:  [{probability}] [{level_floor}]");
-                    let value = MdlProbabilityValue {
-                        probability,
-                        floor: level_floor,
-                        index: child,
-                        description_length: 2.0 + 2.0 * (child as f64).log2(),
-                    };
+                    let value = MdlProbabilityValue::new(probability, level_floor, child);
                     let value_mapped = map_probability(probability);
                     trace!("Value mapped: [{value_mapped:>64b}]");
                     self.values.insert(value_mapped, value);

@@ -1,0 +1,32 @@
+[package]
+name = "prefix-free"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+
+[lib]
+name = "prefix_free"
+path = "src/lib/mod.rs"
+
+[[bin]]
+name = "prefix-free"
+path = "src/bin/main.rs"
+
+[dependencies]
+
+anyhow.workspace = true
+chashmap.workspace = true
+clap = { workspace = true, features = ["derive"] }
+env_logger.workspace = true
+log = { workspace = true, features = ["release_max_level_info"] }
+n0-error.workspace = true
+num_cpus.workspace = true
+primes.workspace = true
+rand.workspace = true
+rational.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+
+test-log.workspace = true

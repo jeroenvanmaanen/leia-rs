@@ -15,6 +15,9 @@ path = "src/bin/main.rs"
 
 [dependencies]
 
+compute-lattice.path = "../compute-lattice"
+prefix-free.path = "../prefix-free"
+
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive"] }
 env_logger.workspace = true

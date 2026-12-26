@@ -169,6 +169,7 @@ dependencies = [
  "log",
  "n0-error",
  "num_cpus",
+ "prefix-free",
  "primes",
  "rand",
  "rational",
@@ -354,9 +355,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "compute-lattice",
  "env_logger",
  "log",
  "num",
+ "prefix-free",
  "rand",
  "rational",
  "regex",
@@ -538,6 +541,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "prefix-free"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chashmap",
+ "clap",
+ "env_logger",
+ "log",
+ "n0-error",
+ "num_cpus",
+ "primes",
+ "rand",
+ "rational",
+ "regex",
+ "test-log",
 ]
 
 [[package]]
