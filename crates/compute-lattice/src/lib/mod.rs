@@ -6,6 +6,8 @@ use n0_error::{e, stack_error};
 use prefix_free::{Describe, U64Description};
 use rational::Rational;
 
+use crate::Edges::{IncludeBoth, IncludeHigh, IncludeLow, IncludeNone};
+
 pub trait MdlProbability: Debug {
     fn probability(&self) -> Rational;
     fn description_length(&self) -> f64;
@@ -91,7 +93,6 @@ impl SparseProbabilityTree {
         while left <= u64::MAX >> 1 {
             left = left << 1;
             right = (right << 1) | 1;
-            nodes.insert(left, mapped_zero);
             nodes.insert(right, mapped_half);
         }
 
@@ -188,6 +189,7 @@ impl ProbabilityEstimator for SparseProbabilityTree {
 
 impl SparseProbabilityTree {
     fn find_non_trivial(&self, n: u64, w: u64) -> Result<MdlProbabilityValue, EstimationError> {
+        debug!("Find non-trivial: [{n}/{w}]");
         if n == 0 {
             return Ok(mdl_zero());
         }
@@ -270,8 +272,12 @@ impl SparseProbabilityTree {
                 } else {
                     let head_mask = level.head_mask;
                     let head_mapped = mapped & head_mask;
-                    let left_mapped = head_mapped | (mask >> 1);
+                    let left_mapped = head_mapped;
                     let right_mapped = left_mapped | mask;
+                    trace!("Head mask:    [{head_mask:>64b}]");
+                    trace!("Head mapped:  [{head_mapped:>64b}]");
+                    trace!("Left mapped:  [{left_mapped:>64b}]");
+                    trace!("Right mapped: [{right_mapped:>64b}]");
                     if left_mapped == right_mapped {
                         warn!("Left mapped is the same as right mapped");
                         return Err(e!(EstimationError::PrecisionErrorReason {
@@ -279,10 +285,6 @@ impl SparseProbabilityTree {
                             kind: PrecisionErrorKind::MappedCollision,
                         }));
                     }
-                    trace!("Head mask:    [{head_mask:>64b}]");
-                    trace!("Head mapped:  [{head_mapped:>64b}]");
-                    trace!("Left mapped:  [{left_mapped:>64b}]");
-                    trace!("Right mapped: [{right_mapped:>64b}]");
                     let left_probability = unmap_probability(left_mapped);
                     let right_probability = unmap_probability(right_mapped);
                     if left_probability == right_probability {
@@ -294,7 +296,8 @@ impl SparseProbabilityTree {
                             kind: PrecisionErrorKind::ProbabilityCollision,
                         }));
                     }
-                    let probability = find_fraction(left_probability, right_probability);
+                    let probability =
+                        find_fraction(left_probability, right_probability, IncludeHigh);
                     let level_floor = level.floor;
                     trace!("Probability:  [{probability}] [{level_floor}]");
                     let value = MdlProbabilityValue::new(probability, level_floor, child);
@@ -377,32 +380,67 @@ fn unmap_probability(mapped_int: u64) -> f64 {
     (1.0 - angle.cos()) / 2.0
 }
 
-fn find_fraction(low: f64, high: f64) -> Rational {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Edges {
+    IncludeNone,
+    IncludeLow,
+    IncludeHigh,
+    IncludeBoth,
+}
+
+fn swap(edges: Edges) -> Edges {
+    match edges {
+        Edges::IncludeNone => Edges::IncludeNone,
+        Edges::IncludeLow => Edges::IncludeHigh,
+        Edges::IncludeHigh => Edges::IncludeLow,
+        Edges::IncludeBoth => Edges::IncludeBoth,
+    }
+}
+
+fn find_fraction(low: f64, high: f64, edges: Edges) -> Rational {
     let fraction = if low <= high {
-        find_fraction_recursive(low, high)
+        find_fraction_recursive(low, high, edges)
     } else {
-        find_fraction_recursive(high, low)
+        find_fraction_recursive(high, low, swap(edges))
     };
-    debug!("{low} ≤ {fraction} ≤ {high}");
+    debug!("{low} ≤ {fraction} ≤ {high} ({edges:?})");
     fraction
 }
 
-fn find_fraction_recursive(low: f64, high: f64) -> Rational {
-    debug_assert!(low <= high);
-    if low == high {
-        panic!("{low} and {high} are the same")
+fn find_fraction_recursive(low: f64, high: f64, edges: Edges) -> Rational {
+    if low >= high {
+        panic!("{low} ≥ {high}")
     }
-    if low.ceil() <= high {
+    let low_ceiling = low.ceil();
+    if does_fit(low, low_ceiling, high, edges) {
         let result = Rational::new(low.ceil() as u64, 1);
-        trace!("{low} ≤ {result} ≤ {high}");
+        trace!("{low} ≤ {result} ≤ {high} ({edges:?})");
         return result;
     }
     let integer = low.floor();
-    let new_low = low - integer;
+    let mut new_low = low - integer;
     let new_high = high - integer;
-    let fraction = find_fraction_recursive(1.0 / new_high, 1.0 / new_low).inverse();
-    trace!("{low} ≤ {integer} + {fraction} ≤ {high}");
+    if new_low <= 0.0 {
+        new_low = 1.0 / (1.0 / new_high + 2.0);
+    }
+    let fraction = find_fraction_recursive(1.0 / new_high, 1.0 / new_low, swap(edges)).inverse();
+    trace!("{low} ≤ {integer} + {fraction} ≤ {high} ({edges:?})");
     Rational::new(integer as u64, 1) + fraction
+}
+
+fn does_fit(low: f64, mid: f64, high: f64, edges: Edges) -> bool {
+    if mid < low || mid > high {
+        return false;
+    }
+    if edges == IncludeBoth {
+        return true;
+    }
+    if (edges == IncludeNone || edges == IncludeLow) && mid >= high {
+        return false;
+    } else if (edges == IncludeNone || edges == IncludeHigh) && mid <= low {
+        return false;
+    }
+    return true;
 }
 
 #[stack_error(derive, add_meta, std_sources)]
@@ -542,14 +580,23 @@ mod test {
     fn test_fractions() {
         found_fraction_is_within_bounds(3.5, 4.5);
         found_fraction_is_within_bounds(0.0, 1.0);
+        found_fraction_is_within_bounds(0.125, 0.1251);
+        found_fraction_is_within_bounds(0.124999, 0.125);
         found_fraction_is_within_bounds(0.99998, 0.99999);
         found_fraction_is_within_bounds(0.3181818, 0.3181819);
+        found_fraction_is_within_bounds(0.6249999, 0.6250001);
         found_fraction_is_within_bounds(0.6249999, 0.6250001);
     }
 
     fn found_fraction_is_within_bounds(low: f64, high: f64) {
-        let r = find_fraction(low, high).decimal_value();
+        let r = find_fraction(low, high, IncludeBoth).decimal_value();
         assert!(low <= r && r <= high, "Expected {low} ≤ {r} ≤ {high}");
+        let r = find_fraction(low, high, IncludeLow).decimal_value();
+        assert!(low <= r && r < high, "Expected {low} ≤ {r} < {high}");
+        let r = find_fraction(low, high, IncludeHigh).decimal_value();
+        assert!(low < r && r <= high, "Expected {low} < {r} ≤ {high}");
+        let r = find_fraction(low, high, IncludeNone).decimal_value();
+        assert!(low < r && r < high, "Expected {low} < {r} < {high}");
     }
 
     fn continued_fraction_compute<'a, I>(items: &'a mut I) -> Rational

@@ -102,7 +102,7 @@ fn compute(count_values: Vec<u64>) -> Result<()> {
         let probability_estimator = new_probability_estimator();
         let mdl_probability = probability_estimator.find(n, m)?;
         info!("Probability for [{n:?} : {m:?}] = [{mdl_probability:?}]");
-        cheaper(&probability_estimator, &mdl_probability)?;
+        cheaper(&probability_estimator, &mdl_probability, n, m)?;
     }
     Ok(())
 }
@@ -110,15 +110,31 @@ fn compute(count_values: Vec<u64>) -> Result<()> {
 fn cheaper<E: ProbabilityEstimator, P: MdlProbability>(
     estimator: &E,
     mdl_probability: &P,
+    n: u64,
+    m: u64,
 ) -> Result<()> {
+    let _ = description_length(mdl_probability, n, m);
     if mdl_probability.is_cheapest() {
         return Ok(());
     }
     trace!("Not cheapest: [{:b}]", mdl_probability.index());
     let cheaper_mdl_probability = estimator.find_cheaper(mdl_probability)?;
     info!("Cheaper: [{cheaper_mdl_probability:?}]");
-    cheaper(estimator, &cheaper_mdl_probability)?;
+    cheaper(estimator, &cheaper_mdl_probability, n, m)?;
     Ok(())
+}
+
+fn description_length<MDL: MdlProbability>(mdl: &MDL, n: u64, m: u64) -> f64 {
+    let parameter_length = mdl.description_length();
+    let pr = mdl.probability();
+    let p = pr.decimal_value();
+    let per_left_bit = -(1.0 - p).log2();
+    let per_right_bit = -p.log2();
+    let result = parameter_length + (n as f64) * per_left_bit + (m as f64) * per_right_bit;
+    info!(
+        "Description length: [{pr:?}]: [{n}*{per_left_bit:.3}] : [{m}*{per_right_bit:.3}] -> [{result:.3}]"
+    );
+    result
 }
 
 fn run_thread(
