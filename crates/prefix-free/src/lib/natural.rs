@@ -1,9 +1,10 @@
+use n0_error::e;
 use std::collections::VecDeque;
 use std::fmt::{Debug, Formatter, Write};
 
 use log::trace;
 
-use crate::IntoDescribe;
+use crate::{Construct, IntoDescribe, PrefixFreeError};
 
 use super::Describe;
 
@@ -42,12 +43,29 @@ impl Describe for U64Description {
     fn bits(&self) -> impl Iterator<Item = bool> {
         self.lengths
             .iter()
-            .flat_map(Describe::bits)
-            .chain(self.number.bits())
+            .flat_map(prepend(false))
+            .chain((prepend(true))(&self.number))
     }
     fn length(&self) -> u64 {
         let length_bits: u64 = self.lengths.iter().map(Describe::length).sum();
         length_bits + self.number.length() + self.lengths.len() as u64 + 1
+    }
+}
+
+fn prepend(bit: bool) -> impl FnMut(&BitString) -> BitIterator {
+    move |bit_string| {
+        let mut bits = bit_string.bits;
+        let count = bit_string.count;
+        let leading_bit = 1 << count;
+        if bit {
+            bits |= leading_bit;
+        } else {
+            bits &= leading_bit - 1;
+        }
+        BitIterator {
+            bits,
+            mask: leading_bit,
+        }
     }
 }
 
@@ -67,9 +85,8 @@ fn u64_to_bit_strings(n: u64) -> (Box<[BitString]>, BitString) {
     while length >= 1 {
         let length_of_length = length.ilog2();
         trace!("Length of length: {length}: ({length_of_length})");
-        let leading_bit = 1 << length_of_length;
         let length_string = BitString {
-            bits: (length ^ leading_bit) as u128,
+            bits: length as u128,
             count: length_of_length as u8,
         };
         bit_strings.insert(0, length_string);
@@ -212,5 +229,32 @@ impl Debug for BitString {
         }
         f.write_fmt(format_args!("(#{})", self.count))?;
         Ok(())
+    }
+}
+
+impl Construct for u64 {
+    fn construct<D: Describe<Real = Self>>(description: D) -> Result<Self, PrefixFreeError> {
+        let mut bits = description.bits();
+        let mut length = 0;
+        loop {
+            let is_number = bits.next().ok_or(e!(PrefixFreeError::InsufficientBits))?;
+            trace!("Is number? {is_number}");
+            let mut value = 1;
+            for _ in 0..length {
+                trace!("Value: [{value}]");
+                let b = bits.next().ok_or(e!(PrefixFreeError::InsufficientBits))?;
+                trace!("Next bit: {b}");
+                value <<= 1;
+                if b {
+                    value |= 1;
+                }
+            }
+            trace!("Final value: [{value}]");
+            if is_number {
+                return Ok(value - 1);
+            }
+            length = value;
+            trace!("Loop");
+        }
     }
 }

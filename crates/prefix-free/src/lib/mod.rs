@@ -1,3 +1,4 @@
+use n0_error::stack_error;
 use std::fmt::Debug;
 
 mod natural;
@@ -15,6 +16,30 @@ pub trait IntoDescribe {
     fn into_describe(&self) -> Self::D;
 }
 
-pub trait Construct {
-    fn construct<D: Describe<Real = Self>>(description: D);
+pub trait Construct: Sized {
+    fn construct<D: Describe<Real = Self>>(description: D) -> Result<Self, PrefixFreeError>;
+}
+
+#[stack_error(derive, add_meta)]
+pub enum PrefixFreeError {
+    InsufficientBits,
+}
+
+pub fn show_bits<D: Describe>(describe: &D) -> String {
+    let length = describe.length();
+    let mut bits = describe.bits();
+    let mut result = "".to_string();
+    for _ in 0..length {
+        if let Some(b) = bits.next() {
+            if b {
+                result.push('1');
+            } else {
+                result.push('0');
+            }
+        } else {
+            result.push_str("...?");
+            break;
+        }
+    }
+    result
 }

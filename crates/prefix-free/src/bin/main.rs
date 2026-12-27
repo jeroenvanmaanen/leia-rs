@@ -4,16 +4,16 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::Result;
 use clap::Parser;
-use log::{info, warn};
-use prefix_free::U64Description;
+use log::{debug, info, warn};
+use n0_error::AnyError;
+use prefix_free::{Construct, U64Description, show_bits};
 use primes::PrimeSet;
 use rand::RngExt;
 
 use crate::Command::{BENCHMARK, COMPUTE};
 
-/// Compute a prefix-free encodings of natural numbers
+/// Compute prefix-free encodings of natural numbers
 #[derive(Parser, Debug)]
 enum Command {
     /// Compute the prefix-free encoding for the given natural number
@@ -30,7 +30,13 @@ enum Command {
     },
 }
 
-fn main() -> Result<()> {
+fn main() {
+    if let Err(error) = try_main() {
+        eprintln!("{error:#?}");
+    }
+}
+
+fn try_main() -> Result<(), AnyError> {
     env_logger::init();
     info!("Compute lattice");
 
@@ -89,11 +95,14 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn compute(numbers: Vec<u64>) -> Result<()> {
+fn compute(numbers: Vec<u64>) -> Result<(), AnyError> {
     for number in numbers {
         info!("");
         let d: U64Description = number.into();
         info!("Prefix-free description: [{d:?}]");
+        debug!("Bits: [{}]", show_bits(&d));
+        let n = Construct::construct(d)?;
+        info!("Reconstructed: [{n}]");
     }
     Ok(())
 }
@@ -104,9 +113,9 @@ fn run_thread<C, F>(
     c: usize,
     cycles: usize,
     delay: bool,
-) -> Result<Duration>
+) -> Result<Duration, AnyError>
 where
-    F: Fn(Arc<C>, u64, usize) -> Result<Duration>,
+    F: Fn(Arc<C>, u64, usize) -> Result<Duration, AnyError>,
 {
     info!("Start thread: [{c}]");
     if delay {
@@ -124,7 +133,7 @@ where
     duration_result
 }
 
-fn run_cycles(_context: Arc<()>, _p_c: u64, _cycles: usize) -> Result<Duration> {
+fn run_cycles(_context: Arc<()>, _p_c: u64, _cycles: usize) -> Result<Duration, AnyError> {
     info!("Trivial runner");
     Ok(Duration::from_millis(1))
 }

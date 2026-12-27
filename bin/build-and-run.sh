@@ -24,4 +24,5 @@ fi
 
 export RUST_LOG
 export RUST_BACKTRACE=1
+export RUST_ERROR_LOCATION=1
 cargo run "${CARGO_RUN_FLAGS[@]}" -- "$@"
