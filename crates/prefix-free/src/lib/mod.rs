@@ -1,8 +1,10 @@
 use n0_error::stack_error;
 use std::fmt::Debug;
 
+mod bit_string;
 mod natural;
 
+pub use bit_string::{BitIterator, BitString, BitVecIterator, bit_vec_bits, prepend_bit};
 pub use natural::U64Description;
 
 pub trait Describe: Debug {

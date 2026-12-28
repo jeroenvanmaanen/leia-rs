@@ -1,11 +1,10 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::fmt::{Debug, Formatter};
-use std::sync::LazyLock;
 
 use anyhow::{Result, anyhow};
 use log::{error, info, trace};
+use prefix_free::{BitString, Describe, IntoDescribe, U64Description, bit_vec_bits};
 use rational::Rational;
-use regex::Regex;
 
 use crate::implementation::Decision::{SPLIT, UNIFORM};
 use crate::implementation::MultinomialModel::Split;
@@ -16,21 +15,21 @@ use super::Counts as CountsTrait;
 use super::Description;
 use super::MultinomialModel as MultinomialModelTrait;
 
-enum MultinomialModel {
+enum MultinomialModel<P: Probability> {
     Uniform {
         fraction: f64,
         dimension: usize,
     },
     Split {
         fraction: f64,
-        p: Probability,
+        p: P,
         split: BitString,
-        probable: Box<MultinomialModel>,
-        improbable: Box<MultinomialModel>,
+        probable: Box<MultinomialModel<P>>,
+        improbable: Box<MultinomialModel<P>>,
     },
 }
 
-impl MultinomialModel {
+impl<P: Probability> MultinomialModel<P> {
     fn fraction(&self) -> f64 {
         match self {
             Uniform { fraction, .. } => *fraction,
@@ -39,7 +38,7 @@ impl MultinomialModel {
     }
 }
 
-impl Description for MultinomialModel {
+impl<P: Probability> Description for MultinomialModel<P> {
     fn bits(&self) -> impl Iterator<Item = bool> {
         match self {
             Uniform { dimension, .. } if *dimension < 2 => {
@@ -76,11 +75,11 @@ impl Description for MultinomialModel {
     }
 }
 
-impl MultinomialModelTrait for MultinomialModel {
+impl<P: Probability> MultinomialModelTrait for MultinomialModel<P> {
     fn len(&self) -> usize {
         match self {
             Uniform { dimension, .. } => *dimension as usize,
-            Split { split, .. } => split.count as usize,
+            Split { split, .. } => split.bit_count() as usize,
         }
     }
 
@@ -103,7 +102,7 @@ impl MultinomialModelTrait for MultinomialModel {
                 if self.len() <= 1 {
                     return Ok(Rational::one());
                 }
-                let is_probable = split.bit(i)?;
+                let is_probable = split.bit(i).ok_or(anyhow!("Index out of bounds"))?;
                 let side = if is_probable { probable } else { improbable };
                 let side_p = if side.len() > 1 {
                     let mut side_bits = *split;
@@ -125,8 +124,9 @@ impl MultinomialModelTrait for MultinomialModel {
                 } else {
                     Rational::one()
                 };
-                let n = p.numerator.0;
-                let w = p.weight.0;
+                let pr = p.p();
+                let n = pr.numerator();
+                let w = pr.denominator();
                 let nn = if is_probable { n } else { w };
                 Ok(Rational::new(nn, n + w) * side_p)
             }
@@ -179,7 +179,7 @@ impl MultinomialModelTrait for MultinomialModel {
     }
 }
 
-impl Debug for MultinomialModel {
+impl<P: Probability> Debug for MultinomialModel<P> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Uniform { dimension, .. } if *dimension < 2 => {
@@ -207,227 +207,63 @@ impl Debug for MultinomialModel {
     }
 }
 
-/// p = n / (n + w) \in [0, 1]
-#[derive(Clone, Copy)]
-struct Probability {
-    numerator: PrefixFree,
-    weight: PrefixFree,
+trait Probability: Describe + Clone {
+    fn p(&self) -> Rational;
 }
 
-impl Probability {
-    fn new(n: u64, w: u64) -> Probability {
-        let numerator = PrefixFree(n);
-        let weight = PrefixFree(w);
-        Probability { numerator, weight }
+/// p = n / (n + w) \in [0, 1]
+#[derive(Clone)]
+struct NaiveProbability {
+    left: u64,
+    right: u64,
+    p: Rational,
+    dn: U64Description,
+    dw: U64Description,
+}
+
+impl NaiveProbability {
+    fn new(left: u64, right: u64) -> NaiveProbability {
+        let weight = left + right;
+        let p = Rational::new(left, weight);
+        let dn = left.into_describe();
+        let dw = right.into_describe();
+        NaiveProbability {
+            left,
+            right,
+            p,
+            dn,
+            dw,
+        }
     }
 }
 
-impl Description for Probability {
+impl Probability for NaiveProbability {
+    fn p(&self) -> Rational {
+        self.p
+    }
+}
+
+impl Describe for NaiveProbability {
+    type Real = NaiveProbability;
     fn bits(&self) -> impl Iterator<Item = bool> {
-        self.numerator.bits().chain(self.weight.bits())
+        self.dn.bits().chain(self.dw.bits())
     }
 
     fn length(&self) -> u64 {
-        self.numerator.length() + self.weight.length()
+        self.dn.length() + self.dw.length()
     }
 }
 
-impl Debug for Probability {
+impl Debug for NaiveProbability {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.write_fmt(format_args!(
-            "({}/{}) n={:?} w={:?}",
-            self.numerator.0,
-            self.numerator.0 + self.weight.0,
-            self.numerator,
-            self.weight,
+            "({}/{}) n={:?} m={:?}",
+            self.p().numerator(),
+            self.p().denominator(),
+            self.left,
+            self.right,
         ))
     }
-}
-
-#[derive(Clone, Copy)]
-struct PrefixFree(u64);
-
-impl PrefixFree {
-    fn to_bit_strings(&self) -> Vec<BitString> {
-        let bigger = self.0 + 1;
-        let mut length = bigger.ilog2();
-        trace!("Bigger: {bigger}: ({length})");
-        let mut bit_strings = vec![BitString {
-            bits: bigger as u128,
-            count: (length + 1) as u8,
-        }];
-        while length > 0 {
-            let length_of_length = length.ilog2();
-            trace!("Length of length: {length}: ({length_of_length})");
-            let leading_bit = 1 << length_of_length;
-            let length_string = BitString {
-                bits: (length ^ leading_bit) as u128,
-                count: (length_of_length + 1) as u8,
-            };
-            bit_strings.insert(0, length_string);
-            length = length_of_length;
-        }
-        bit_strings
-    }
-}
-
-impl Description for PrefixFree {
-    fn bits(&self) -> impl Iterator<Item = bool> {
-        let v = self.to_bit_strings();
-        bit_vec_bits(&v)
-    }
-    fn length(&self) -> u64 {
-        let bit_strings = self.to_bit_strings();
-        bit_strings.length()
-    }
-}
-
-impl Debug for PrefixFree {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        static FIRST_RE: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new("^(?<f>.)").expect("valid regex"));
-        f.write_str("'")?;
-        let mut bit_strings = self.to_bit_strings();
-        if let Some(last) = bit_strings.pop() {
-            for bit_string in bit_strings {
-                let formatted = format!("{bit_string:?}");
-                let annotated = FIRST_RE.replace(&formatted, "${f}¹");
-                f.write_fmt(format_args!("{annotated} "))?
-            }
-            f.write_fmt(format_args!("{last:?}"))?;
-        }
-        f.write_str("'")?;
-        Ok(())
-    }
-}
-
-struct BitVecIterator {
-    bit_iterators: VecDeque<BitIterator>,
-    current: BitIterator,
-    closed: bool,
-}
-
-impl Iterator for BitVecIterator {
-    type Item = bool;
-    fn next(&mut self) -> Option<bool> {
-        if self.closed {
-            return None;
-        }
-        loop {
-            if let Some(b) = self.current.next() {
-                return Some(b);
-            }
-            if let Some(it) = self.bit_iterators.pop_front() {
-                self.current = it;
-            } else {
-                self.closed = true;
-                return None;
-            }
-        }
-    }
-}
-
-fn bit_vec_bits(bit_strings: &Vec<BitString>) -> BitVecIterator {
-    let mut bit_iterators = VecDeque::new();
-    for bit_string in bit_strings.iter() {
-        bit_iterators.push_back(bit_string.bit_iterator());
-    }
-    let first = BitIterator { bits: 0, mask: 0 };
-    BitVecIterator {
-        bit_iterators,
-        current: first,
-        closed: false,
-    }
-}
-
-impl Description for Vec<BitString> {
-    fn bits(&self) -> impl Iterator<Item = bool> {
-        bit_vec_bits(self)
-    }
-
-    fn length(&self) -> u64 {
-        self.iter().map(BitString::length).sum()
-    }
-}
-
-#[derive(Clone, Copy)]
-struct BitString {
-    bits: u128,
-    count: u8,
-}
-
-impl BitString {
-    fn new(bits: u128, count: u8) -> BitString {
-        BitString { bits, count }
-    }
-    fn bit(&self, i: usize) -> Result<bool> {
-        trace!("Index: {i}");
-        if i != 0 && i <= self.count as usize {
-            let pos = self.count as usize - i;
-            Ok(((1 << pos) & self.bits) != 0)
-        } else {
-            Err(anyhow!("Invalid index in bit-string: {i}"))
-        }
-    }
-}
-
-struct BitIterator {
-    bits: u128,
-    mask: u128,
-}
-
-impl BitIterator {
-    fn new(bits: u128, mask: u128) -> Self {
-        BitIterator { bits, mask }
-    }
-}
-
-impl Iterator for BitIterator {
-    type Item = bool;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.mask == 0 {
-            return None;
-        }
-        let result = self.bits & self.mask != 0;
-        self.mask >>= 1;
-        Some(result)
-    }
-}
-
-impl BitString {
-    fn bit_iterator(&self) -> BitIterator {
-        if self.count < 1 {
-            BitIterator::new(0, 0)
-        } else {
-            BitIterator::new(self.bits, 1 << (self.count - 1))
-        }
-    }
-    fn invert(&mut self) {
-        self.bits ^= u128::MAX;
-    }
-}
-
-impl Description for BitString {
-    fn bits(&self) -> impl Iterator<Item = bool> {
-        self.bit_iterator()
-    }
-    fn length(&self) -> u64 {
-        self.count as u64
-    }
-}
-
-impl Debug for BitString {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        for b in self.bits() {
-            f.write_str(to_binary_digit(b))?;
-        }
-        Ok(())
-    }
-}
-
-fn to_binary_digit(b: bool) -> &'static str {
-    if b { "1" } else { "0" }
 }
 
 struct Counts {
@@ -509,7 +345,11 @@ pub fn new_counts(counts: Vec<u64>) -> impl CountsTrait {
 }
 
 impl Counts {
-    fn encode_private<S: ModelingStrategy>(&self, strategy: &S, fraction: f64) -> MultinomialModel {
+    fn encode_private<P: Probability, S: ModelingStrategy<P>>(
+        &self,
+        strategy: &S,
+        fraction: f64,
+    ) -> MultinomialModel<P> {
         trace!("Encode(*): [{self:?}]");
         if self.counts.is_empty() {
             return MultinomialModel::Uniform {
@@ -560,33 +400,35 @@ impl Counts {
                 improbable_weight += *count;
             }
         }
-        let split = BitString {
-            count: self.counts.len() as u8,
-            bits,
-        };
+        let split = BitString::new(bits, self.counts.len() as u32);
         let early = strategy.decide_early(probable_weight, improbable_weight);
-        let mut p = Probability::new(probable_weight, improbable_weight);
-        match &early {
+        let early_p = match &early {
             Some(UNIFORM) => {
                 return MultinomialModel::Uniform {
                     fraction,
                     dimension: self.len(),
                 };
             }
-            Some(SPLIT(probability)) => p = *probability,
-            None => (),
+            Some(SPLIT(probability)) => Some(probability.clone()),
+            None => None,
         };
 
-        let pn = p.numerator.0;
-        let pd = pn + p.weight.0;
+        let (pn, pd) = if let Some(p) = &early_p {
+            let r = p.p();
+            (r.numerator() as u64, r.denominator() as u64)
+        } else {
+            (probable_weight, probable_weight + improbable_weight)
+        };
         let pr = Rational::new(pn, pd).decimal_value();
 
         let probable_counts = Counts::new(probable);
         let improbable_counts = Counts::new(improbable);
         let probable_model = probable_counts.encode_private(strategy, fraction * pr);
         let improbable_model = improbable_counts.encode_private(strategy, fraction * (1.0 - pr));
-        if early.is_none() {
-            p = match strategy
+        let final_p = if let Some(p) = early_p {
+            p
+        } else {
+            match strategy
                 .decide_late(
                     fraction,
                     &probable_model,
@@ -604,13 +446,11 @@ impl Counts {
                     };
                 }
                 SPLIT(p) => p,
-            };
-        }
-        let gcd = num::integer::gcd(p.numerator.0, p.weight.0);
-        let p = Probability::new(p.numerator.0 / gcd, p.weight.0 / gcd);
-        MultinomialModel::Split {
+            }
+        };
+        MultinomialModel::<P>::Split {
             fraction,
-            p,
+            p: final_p,
             split,
             probable: Box::new(probable_model),
             improbable: Box::new(improbable_model),
@@ -686,13 +526,13 @@ impl MinimumDescriptionLength for Counts {
     }
 }
 
-enum Decision {
+enum Decision<P: Probability> {
     UNIFORM,
-    SPLIT(Probability),
+    SPLIT(P),
 }
 
-trait ModelingStrategy {
-    fn decide_early(&self, _probable: u64, _improbable: u64) -> Option<Decision> {
+trait ModelingStrategy<P: Probability> {
+    fn decide_early(&self, _probable: u64, _improbable: u64) -> Option<Decision<P>> {
         None
     }
     fn decide_late<M: MultinomialModelTrait, C: CountsTrait>(
@@ -702,7 +542,7 @@ trait ModelingStrategy {
         _probable_counts: &C,
         _improbable: &M,
         _improbable_counts: &C,
-    ) -> Result<Decision> {
+    ) -> Result<Decision<P>> {
         Ok(UNIFORM)
     }
 }
@@ -711,9 +551,9 @@ struct MaximumLikelihoodStrategy {}
 
 const MAXIMUM_LIKELIHOOD_STRATEGY: MaximumLikelihoodStrategy = MaximumLikelihoodStrategy {};
 
-impl ModelingStrategy for MaximumLikelihoodStrategy {
-    fn decide_early(&self, probable: u64, improbable: u64) -> Option<Decision> {
-        Some(SPLIT(Probability::new(probable, improbable)))
+impl ModelingStrategy<NaiveProbability> for MaximumLikelihoodStrategy {
+    fn decide_early(&self, probable: u64, improbable: u64) -> Option<Decision<NaiveProbability>> {
+        Some(SPLIT(NaiveProbability::new(probable, improbable)))
     }
 }
 
@@ -722,7 +562,7 @@ struct MinimumDescriptionLengthStrategy {}
 const MINIMUM_DESCRIPTION_LENGTH_STRATEGY: MinimumDescriptionLengthStrategy =
     MinimumDescriptionLengthStrategy {};
 
-impl ModelingStrategy for MinimumDescriptionLengthStrategy {
+impl ModelingStrategy<NaiveProbability> for MinimumDescriptionLengthStrategy {
     fn decide_late<M: MultinomialModelTrait, C: CountsTrait>(
         &self,
         fraction: f64,
@@ -730,7 +570,7 @@ impl ModelingStrategy for MinimumDescriptionLengthStrategy {
         probable_counts: &C,
         improbable: &M,
         improbable_counts: &C,
-    ) -> Result<Decision> {
+    ) -> Result<Decision<NaiveProbability>> {
         let mut probable_total = 0;
         let mut uniform_data = vec![];
         for c in probable_counts.iter() {
@@ -742,11 +582,11 @@ impl ModelingStrategy for MinimumDescriptionLengthStrategy {
             improbable_total += c;
             uniform_data.push(c);
         }
-        let p = Probability::new(probable_total, improbable_total);
+        let p = NaiveProbability::new(probable_total, improbable_total);
         let probable_length = probable.evaluate(probable_counts)?;
         let improbable_length = improbable.evaluate(improbable_counts)?;
         let uniform_counts = Counts::new(uniform_data);
-        let uniform_model = MultinomialModel::Uniform {
+        let uniform_model = MultinomialModel::<NaiveProbability>::Uniform {
             fraction,
             dimension: uniform_counts.len(),
         };
@@ -796,17 +636,6 @@ mod test {
                 assert!(first.index <= second.index)
             }
             info!("Ordered: [{first:?}] before [{second:?}]");
-        }
-    }
-
-    #[test]
-    fn test_prefix_free() {
-        info!("Test prefix free encoding of integers");
-        for i in 0..18 {
-            let pf = PrefixFree(i);
-            let bigger = i + 1;
-            let bit_length = pf.length();
-            info!("Prefix-free: {i} -> {bigger} -> {pf:?} ({bit_length})")
         }
     }
 }
