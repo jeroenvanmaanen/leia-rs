@@ -6,56 +6,6 @@ use std::{
     fmt::{Debug, Formatter, Write},
 };
 
-pub struct BitVecIterator {
-    bit_iterators: VecDeque<BitIterator>,
-    current: BitIterator,
-    closed: bool,
-}
-
-impl Iterator for BitVecIterator {
-    type Item = bool;
-    fn next(&mut self) -> Option<bool> {
-        if self.closed {
-            return None;
-        }
-        loop {
-            if let Some(b) = self.current.next() {
-                return Some(b);
-            }
-            if let Some(it) = self.bit_iterators.pop_front() {
-                self.current = it;
-            } else {
-                self.closed = true;
-                return None;
-            }
-        }
-    }
-}
-
-pub fn bit_vec_bits(bit_strings: &Vec<BitString>) -> BitVecIterator {
-    let mut bit_iterators = VecDeque::new();
-    for bit_string in bit_strings.iter() {
-        bit_iterators.push_back(bit_string.bit_iterator());
-    }
-    let first = BitIterator { bits: 0, mask: 0 };
-    BitVecIterator {
-        bit_iterators,
-        current: first,
-        closed: false,
-    }
-}
-
-impl Describe for Vec<BitString> {
-    type Real = Vec<BitString>;
-    fn bits(&self) -> impl Iterator<Item = bool> {
-        bit_vec_bits(self)
-    }
-
-    fn length(&self) -> u64 {
-        self.iter().map(BitString::length).sum()
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct BitString {
     bits: u128,
@@ -101,6 +51,88 @@ impl BitString {
             None
         }
     }
+
+    pub fn bit_iterator(&self) -> BitIterator {
+        if self.count < 1 {
+            BitIterator::new(0, 0)
+        } else {
+            BitIterator::new(self.bits, 1 << (self.count - 1))
+        }
+    }
+}
+
+impl Describe for BitString {
+    type Real = BitString;
+    fn bits(&self) -> impl Iterator<Item = bool> {
+        self.bit_iterator()
+    }
+    fn length(&self) -> u64 {
+        self.count as u64
+    }
+}
+
+impl Debug for BitString {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        for bit in self.bit_iterator() {
+            if bit {
+                f.write_char('I')?;
+            } else {
+                f.write_char('O')?;
+            }
+        }
+        f.write_fmt(format_args!("(#{})", self.count))?;
+        Ok(())
+    }
+}
+
+impl Describe for Vec<BitString> {
+    type Real = Vec<BitString>;
+    fn bits(&self) -> impl Iterator<Item = bool> {
+        bit_vec_bits(self)
+    }
+
+    fn length(&self) -> u64 {
+        self.iter().map(BitString::length).sum()
+    }
+}
+
+pub struct BitVecIterator {
+    bit_iterators: VecDeque<BitIterator>,
+    current: BitIterator,
+    closed: bool,
+}
+
+impl Iterator for BitVecIterator {
+    type Item = bool;
+    fn next(&mut self) -> Option<bool> {
+        if self.closed {
+            return None;
+        }
+        loop {
+            if let Some(b) = self.current.next() {
+                return Some(b);
+            }
+            if let Some(it) = self.bit_iterators.pop_front() {
+                self.current = it;
+            } else {
+                self.closed = true;
+                return None;
+            }
+        }
+    }
+}
+
+pub fn bit_vec_bits(bit_strings: &Vec<BitString>) -> BitVecIterator {
+    let mut bit_iterators = VecDeque::new();
+    for bit_string in bit_strings.iter() {
+        bit_iterators.push_back(bit_string.bit_iterator());
+    }
+    let first = BitIterator { bits: 0, mask: 0 };
+    BitVecIterator {
+        bit_iterators,
+        current: first,
+        closed: false,
+    }
 }
 
 pub struct BitIterator {
@@ -141,39 +173,5 @@ pub fn prepend_bit(bit: bool) -> impl FnMut(&BitString) -> BitIterator {
             bits,
             mask: leading_bit,
         }
-    }
-}
-
-impl BitString {
-    fn bit_iterator(&self) -> BitIterator {
-        if self.count < 1 {
-            BitIterator::new(0, 0)
-        } else {
-            BitIterator::new(self.bits, 1 << (self.count - 1))
-        }
-    }
-}
-
-impl Describe for BitString {
-    type Real = BitString;
-    fn bits(&self) -> impl Iterator<Item = bool> {
-        self.bit_iterator()
-    }
-    fn length(&self) -> u64 {
-        self.count as u64
-    }
-}
-
-impl Debug for BitString {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        for bit in self.bit_iterator() {
-            if bit {
-                f.write_char('I')?;
-            } else {
-                f.write_char('O')?;
-            }
-        }
-        f.write_fmt(format_args!("(#{})", self.count))?;
-        Ok(())
     }
 }
