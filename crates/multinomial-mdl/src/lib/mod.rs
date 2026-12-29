@@ -4,16 +4,12 @@ mod not_supported;
 use std::fmt::Debug;
 
 use anyhow::Result;
+use prefix_free::Describe;
 use rational::Rational;
 
 pub use implementation::new_counts;
 
 use crate::not_supported::NotSupported;
-
-pub trait Description: Debug {
-    fn bits(&self) -> impl Iterator<Item = bool>;
-    fn length(&self) -> u64;
-}
 
 pub trait Counts: Debug {
     fn len(&self) -> usize;
@@ -27,7 +23,7 @@ pub trait Counts: Debug {
     }
 }
 
-pub trait MultinomialModel: Description {
+pub trait MultinomialModel: Describe {
     fn len(&self) -> usize;
     fn probability(&self, i: usize) -> Result<Rational>;
     fn evaluate<C: Counts>(&self, counts: &C) -> Result<f64>;

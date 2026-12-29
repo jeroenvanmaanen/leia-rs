@@ -4,14 +4,17 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
+use prefix_free::Describe;
 use rational::Rational;
 
-use crate::{Counts, Description, MaximumLikelihood, MinimumDescriptionLength, MultinomialModel};
+use crate::{Counts, MaximumLikelihood, MinimumDescriptionLength, MultinomialModel};
 
 #[derive(Debug)]
 pub struct NotSupported {}
 
-impl Description for NotSupported {
+impl Describe for NotSupported {
+    type Real = Self;
+
     fn bits(&self) -> impl Iterator<Item = bool> {
         empty()
     }

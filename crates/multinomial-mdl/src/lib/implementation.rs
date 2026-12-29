@@ -12,7 +12,6 @@ use crate::implementation::MultinomialModel::Uniform;
 use crate::{MaximumLikelihood, MinimumDescriptionLength};
 
 use super::Counts as CountsTrait;
-use super::Description;
 use super::MultinomialModel as MultinomialModelTrait;
 
 enum MultinomialModel<P: Probability> {
@@ -38,7 +37,9 @@ impl<P: Probability> MultinomialModel<P> {
     }
 }
 
-impl<P: Probability> Description for MultinomialModel<P> {
+impl<P: Probability> Describe for MultinomialModel<P> {
+    type Real = Self;
+
     fn bits(&self) -> impl Iterator<Item = bool> {
         match self {
             Uniform { dimension, .. } if *dimension < 2 => {
