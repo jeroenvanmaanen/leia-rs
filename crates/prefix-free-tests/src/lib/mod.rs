@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn test_default_bit_string() {
         debug!("");
-        match BitString::construct(empty()) {
+        match BitString::construct(&mut empty()) {
             Ok(bit_string) => {
                 debug!("Bit string: [{bit_string:?}]");
                 assert_eq!(bit_string.length(), 0);
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn test_bit_string_with_context() {
         debug!("");
-        match BitString::construct_from_context(1, empty()) {
+        match BitString::construct_from_context(1, &mut empty()) {
             Ok(bit_string) => {
                 panic!(
                     "Attempt to reconstruct bit-string with context `1` from empty iterator yields result: [{bit_string:?}]"
@@ -105,8 +105,8 @@ mod tests {
 
     fn test_bit_string(bits: u128, count: u8, supply: usize, expected: Option<u128>) {
         let all_bits = BitString::new(bits, supply as u32);
-        let it = all_bits.bits().take(supply);
-        match BitString::construct_from_context(count, it) {
+        let mut it = all_bits.bits().take(supply);
+        match BitString::construct_from_context(count, &mut it) {
             Ok(reconstructed) => {
                 let n = reconstructed.as_number();
                 debug!("Reconstructed: [{reconstructed:?}]: [{n}]");

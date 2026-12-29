@@ -78,19 +78,18 @@ const LEADING_BIT: u64 = 1 << (u64::BITS - 1);
 impl Construct for u64 {
     type Context = ();
 
-    fn partial_construct<I: IntoIterator<Item = bool>>(
+    fn partial_construct<I: Iterator<Item = bool>>(
         _context: Self::Context,
-        description: I,
+        description: &mut I,
     ) -> Option<Result<Self, PrefixFreeError>> {
-        let mut bits = description.into_iter();
         let mut length = 0;
         loop {
-            let is_number = !bits.next()?;
+            let is_number = !description.next()?;
             trace!("Is number? {is_number}");
             let mut value = 1;
             for _ in 0..length {
                 trace!("Value: [{value}]");
-                let b = bits.next()?;
+                let b = description.next()?;
                 trace!("Next bit: {b}");
                 if value >= LEADING_BIT {
                     return Some(Err(e!(PrefixFreeError::Overflow)));

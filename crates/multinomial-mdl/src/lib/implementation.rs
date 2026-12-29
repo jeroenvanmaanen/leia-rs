@@ -3,7 +3,9 @@ use std::fmt::{Debug, Formatter};
 
 use anyhow::{Result, anyhow};
 use log::{error, info, trace};
-use prefix_free::{BitString, Describe, IntoDescribe, U64Description, bit_vec_bits};
+use prefix_free::{
+    BitString, Construct, Describe, IntoDescribe, PrefixFreeError, U64Description, bit_vec_bits,
+};
 use rational::Rational;
 
 use crate::implementation::Decision::{SPLIT, UNIFORM};
@@ -266,6 +268,16 @@ impl Describe for NaiveProbability {
 
     fn length(&self) -> u64 {
         self.dl.length() + self.dr.length()
+    }
+}
+
+impl Construct for NaiveProbability {
+    type Context = ();
+
+    fn construct<I: Iterator<Item = bool>>(description: &mut I) -> Result<Self, PrefixFreeError> {
+        let left = u64::construct(description)?;
+        let right = u64::construct(description)?;
+        Ok(NaiveProbability::new(left, right))
     }
 }
 

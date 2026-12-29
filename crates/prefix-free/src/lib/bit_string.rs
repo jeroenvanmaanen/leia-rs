@@ -74,18 +74,17 @@ impl Describe for BitString {
 impl Construct for BitString {
     type Context = u8;
 
-    fn partial_construct<I: IntoIterator<Item = bool>>(
+    fn partial_construct<I: Iterator<Item = bool>>(
         count: Self::Context,
-        description: I,
+        description: &mut I,
     ) -> Option<Result<Self, PrefixFreeError>> {
         if count > 128 {
             return Some(Err(e!(PrefixFreeError::Overflow)));
         }
-        let mut bools = description.into_iter();
         let mut bits = 0;
         for _ in 0..count {
             bits <<= 1;
-            bits |= (bools.next()?) as u128;
+            bits |= (description.next()?) as u128;
         }
         Some(Ok(BitString { bits, count }))
     }
