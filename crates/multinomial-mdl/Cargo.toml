@@ -12,6 +12,10 @@ path = "src/lib/mod.rs"
 [[bin]]
 name = "multinomial-mdl"
 path = "src/bin/main.rs"
+required-features = ["build-binary"]
+
+[features]
+build-binary = ["clap", "env_logger"]
 
 [dependencies]
 
@@ -19,14 +23,15 @@ compute-lattice.path = "../compute-lattice"
 prefix-free.path = "../prefix-free"
 
 anyhow.workspace = true
-clap = { workspace = true, features = ["derive"] }
-env_logger.workspace = true
 log.workspace = true
-num.workspace = true
-rand.workspace = true
 rational.workspace = true
-regex.workspace = true
+
+clap = { workspace = true, features = ["derive"], optional = true }
+env_logger = { workspace = true, optional = true }
 
 [dev-dependencies]
 
+prefix-free-tests.path = "../prefix-free-tests"
+
 test-log.workspace = true
+rand.workspace = true

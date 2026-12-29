@@ -1,0 +1,22 @@
+[package]
+name = "prefix-free-tests"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description.workspace = true
+
+[lib]
+name = "prefix_free_test"
+path = "src/lib/mod.rs"
+
+[dependencies]
+
+prefix-free.path = "../prefix-free"
+
+env_logger.workspace = true
+log.workspace = true
+n0-error.workspace = true
+
+[dev-dependencies]
+
+test-log.workspace = true

@@ -4,7 +4,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::Result;
 use clap::Parser;
 use compute_lattice::{MdlProbability, ProbabilityEstimator, new_probability_estimator};
 use log::{info, trace, warn};
@@ -31,7 +30,7 @@ enum Command {
     },
 }
 
-fn main() -> Result<()> {
+fn main() {
     env_logger::init();
     info!("Compute lattice");
 
@@ -87,8 +86,6 @@ fn main() -> Result<()> {
             }
         }
     }
-
-    Ok(())
 }
 
 fn compute(count_values: Vec<u64>) -> Result<()> {

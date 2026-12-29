@@ -12,21 +12,25 @@ path = "src/lib/mod.rs"
 [[bin]]
 name = "compute-lattice"
 path = "src/bin/main.rs"
+required-features = ["build-binary"]
+
+[features]
+build-binary = ["clap", "env_logger", "num_cpus", "primes", "rand"]
 
 [dependencies]
 
 prefix-free.path = "../prefix-free"
 
-anyhow.workspace = true
 chashmap.workspace = true
-clap = { workspace = true, features = ["derive"] }
-env_logger.workspace = true
 log = { workspace = true, features = ["release_max_level_info"] }
 n0-error.workspace = true
-num_cpus.workspace = true
-primes.workspace = true
-rand.workspace = true
 rational.workspace = true
+
+clap = { workspace = true, features = ["derive"], optional = true }
+env_logger = { workspace = true, optional = true }
+num_cpus = { workspace = true, optional = true }
+primes = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 
 [dev-dependencies]
 

@@ -35,30 +35,45 @@ impl<P: Probability> MultinomialModel<P> {
             Split { fraction, .. } => *fraction,
         }
     }
+
+    fn to_bits<'a>(&'a self) -> Box<dyn Iterator<Item = bool> + 'a> {
+        match self {
+            Uniform { dimension, .. } if *dimension < 2 => {
+                let empty = vec![];
+                Box::new(bit_vec_bits(&empty))
+            }
+            Uniform { .. } => {
+                let single = vec![BitString::new(0, 1)];
+                Box::new(bit_vec_bits(&single))
+            }
+            Split {
+                split,
+                p,
+                probable,
+                improbable,
+                ..
+            } => {
+                let mut result: Vec<BitString> = vec![];
+                result.push(BitString::new(1, 1));
+                result.push(split.clone());
+
+                let parent = bit_vec_bits(&result);
+                Box::new(
+                    parent
+                        .chain(p.bits())
+                        .chain(probable.bits())
+                        .chain(improbable.bits()),
+                )
+            }
+        }
+    }
 }
 
 impl<P: Probability> Describe for MultinomialModel<P> {
     type Real = Self;
 
     fn bits(&self) -> impl Iterator<Item = bool> {
-        match self {
-            Uniform { dimension, .. } if *dimension < 2 => {
-                let empty = vec![];
-                bit_vec_bits(&empty)
-            }
-            Uniform { .. } => {
-                let single = vec![BitString::new(0, 1)];
-                bit_vec_bits(&single)
-            }
-            Split { split, .. } => {
-                let mut result: Vec<BitString> = vec![];
-                result.push(BitString::new(1, 1));
-                result.push(split.clone());
-
-                bit_vec_bits(&result);
-                todo!("Add bits for probable and improbable")
-            }
-        }
+        self.to_bits()
     }
 
     fn length(&self) -> u64 {
@@ -184,12 +199,12 @@ impl<P: Probability> Debug for MultinomialModel<P> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Uniform { dimension, .. } if *dimension < 2 => {
-                f.debug_tuple("Uniform").field(dimension).finish()?;
+                f.debug_tuple("uniform").field(dimension).finish()?;
                 f.write_str(" ''")
             }
             Self::Uniform { dimension, .. } => {
-                f.debug_tuple("Uniform").field(dimension).finish()?;
-                f.write_str(" '0'")
+                f.debug_tuple("uniform").field(dimension).finish()?;
+                f.write_str(" 'O'")
             }
             Self::Split {
                 p,
@@ -198,11 +213,13 @@ impl<P: Probability> Debug for MultinomialModel<P> {
                 improbable,
                 ..
             } => {
-                f.write_str("Split['1 ")?;
+                f.write_str("split['I ")?;
                 f.write_fmt(format_args!("s={:?}", split))?;
                 f.write_fmt(format_args!("' p={:?}", p))?;
-                f.write_fmt(format_args!(" Prob{{{probable:?}}}"))?;
-                f.write_fmt(format_args!(" Imp{{{improbable:?}}}"))
+                f.write_fmt(format_args!(" prob{{{probable:?}}}"))?;
+                f.write_fmt(format_args!(" imp{{{improbable:?}}}"))?;
+                f.write_str("]")?;
+                Ok(())
             }
         }
     }
@@ -218,22 +235,22 @@ struct NaiveProbability {
     left: u64,
     right: u64,
     p: Rational,
-    dn: U64Description,
-    dw: U64Description,
+    dl: U64Description,
+    dr: U64Description,
 }
 
 impl NaiveProbability {
     fn new(left: u64, right: u64) -> NaiveProbability {
         let weight = left + right;
         let p = Rational::new(left, weight);
-        let dn = left.into_describe();
-        let dw = right.into_describe();
+        let dl = left.into_describe();
+        let dr = right.into_describe();
         NaiveProbability {
             left,
             right,
             p,
-            dn,
-            dw,
+            dl,
+            dr,
         }
     }
 }
@@ -247,20 +264,22 @@ impl Probability for NaiveProbability {
 impl Describe for NaiveProbability {
     type Real = NaiveProbability;
     fn bits(&self) -> impl Iterator<Item = bool> {
-        self.dn.bits().chain(self.dw.bits())
+        self.dl.bits().chain(self.dr.bits())
     }
 
     fn length(&self) -> u64 {
-        self.dn.length() + self.dw.length()
+        self.dl.length() + self.dr.length()
     }
 }
 
 impl Debug for NaiveProbability {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.write_fmt(format_args!(
-            "({}/{}) n={:?} m={:?}",
-            self.p().numerator(),
-            self.p().denominator(),
+            "[naive {:?} : {:?} ({}/{}) n={:?} m={:?}]",
+            self.dl,
+            self.dr,
+            self.p.numerator(),
+            self.p.denominator(),
             self.left,
             self.right,
         ))
@@ -605,6 +624,7 @@ impl ModelingStrategy<NaiveProbability> for MinimumDescriptionLengthStrategy {
 
 #[cfg(test)]
 mod test {
+    use log::debug;
     use rand::RngExt;
     use test_log::test;
 
@@ -612,6 +632,7 @@ mod test {
 
     #[test]
     fn test_pair_ordering() {
+        debug!("");
         let mut rng = rand::rng();
         let mut pairs = vec![];
         for i in 0..5 {
@@ -637,6 +658,33 @@ mod test {
                 assert!(first.index <= second.index)
             }
             info!("Ordered: [{first:?}] before [{second:?}]");
+        }
+    }
+
+    #[test]
+    fn test_naive_probability() {
+        debug!("");
+        let p = NaiveProbability::new(173, 37);
+        prefix_free_test::debug_matches_bits(&p);
+    }
+
+    #[test]
+    fn test_maximum_likelihood() {
+        debug!("");
+        let counts = new_counts(vec![37, 100, 73]);
+        if let Some(ml) = counts.as_maximum_likelihood() {
+            let model = ml.maximum_likelihood_model();
+            prefix_free_test::debug_matches_bits(&model);
+        }
+    }
+
+    #[test]
+    fn test_minimum_description_length() {
+        debug!("");
+        let counts = new_counts(vec![37, 100, 73]);
+        if let Some(ml) = counts.as_minimum_description_length() {
+            let model = ml.minimum_description_length_model();
+            prefix_free_test::debug_matches_bits(&model);
         }
     }
 }

@@ -25,6 +25,7 @@ pub trait Construct: Sized {
 #[stack_error(derive, add_meta)]
 pub enum PrefixFreeError {
     InsufficientBits,
+    Overflow,
 }
 
 pub fn show_bits<D: Describe>(describe: &D) -> String {
@@ -34,9 +35,9 @@ pub fn show_bits<D: Describe>(describe: &D) -> String {
     for _ in 0..length {
         if let Some(b) = bits.next() {
             if b {
-                result.push('1');
+                result.push('I');
             } else {
-                result.push('0');
+                result.push('O');
             }
         } else {
             result.push_str("...?");
@@ -45,3 +46,5 @@ pub fn show_bits<D: Describe>(describe: &D) -> String {
     }
     result
 }
+
+// The tests are in crate `prefix-free-tests`

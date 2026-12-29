@@ -74,6 +74,8 @@ fn u64_to_bit_strings(n: u64) -> (Box<[BitString]>, BitString) {
     (bit_strings.into_boxed_slice(), number)
 }
 
+const LEADING_BIT: u64 = 1 << (u64::BITS - 1);
+
 impl Construct for u64 {
     fn construct<D: Describe<Real = Self>>(description: D) -> Result<Self, PrefixFreeError> {
         let mut bits = description.bits();
@@ -86,6 +88,9 @@ impl Construct for u64 {
                 trace!("Value: [{value}]");
                 let b = bits.next().ok_or(e!(PrefixFreeError::InsufficientBits))?;
                 trace!("Next bit: {b}");
+                if value >= LEADING_BIT {
+                    return Err(e!(PrefixFreeError::Overflow));
+                }
                 value <<= 1;
                 if b {
                     value |= 1;
@@ -100,3 +105,5 @@ impl Construct for u64 {
         }
     }
 }
+
+// The tests are in crate `prefix-free-tests`
