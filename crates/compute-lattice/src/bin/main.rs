@@ -1,12 +1,13 @@
 use std::{
     env,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, SystemTimeError},
 };
 
 use clap::Parser;
 use compute_lattice::{MdlProbability, ProbabilityEstimator, new_probability_estimator};
 use log::{info, trace, warn};
+use n0_error::{AnyError, e, stack_error};
 use primes::PrimeSet;
 use rand::RngExt;
 use rational::Rational;
@@ -30,7 +31,7 @@ enum Command {
     },
 }
 
-fn main() {
+fn main() -> Result<(), AnyError> {
     env_logger::init();
     info!("Compute lattice");
 
@@ -86,9 +87,10 @@ fn main() {
             }
         }
     }
+    Ok(())
 }
 
-fn compute(count_values: Vec<u64>) -> Result<()> {
+fn compute(count_values: Vec<u64>) -> Result<(), AnyError> {
     if count_values.len() < 1 {
         info!("Empty distribution");
     } else if count_values.len() < 2 {
@@ -109,7 +111,7 @@ fn cheaper<E: ProbabilityEstimator, P: MdlProbability>(
     mdl_probability: &P,
     n: u64,
     m: u64,
-) -> Result<()> {
+) -> Result<(), AnyError> {
     let _ = description_length(mdl_probability, n, m);
     if mdl_probability.is_cheapest() {
         return Ok(());
@@ -139,7 +141,7 @@ fn run_thread(
     c: usize,
     cycles: usize,
     delay: bool,
-) -> Result<Duration> {
+) -> Result<Duration, AnyError> {
     info!("Start thread: [{c}]");
     if delay {
         let millis = rand::rng().random_range(500..1000);
@@ -160,7 +162,7 @@ fn run_cycles(
     estimator: Arc<impl ProbabilityEstimator>,
     p_c: u64,
     cycles: usize,
-) -> Result<Duration> {
+) -> Result<Duration, AnyError> {
     let p = 1.0 / (p_c as f64).sqrt();
 
     let mut n = 1;
@@ -187,5 +189,10 @@ fn run_cycles(
     let float_f = f.decimal_value();
     let float_diff = (float_m_over_w - float_f).abs();
     info!("Estimate: 1/sqrt({p_c}) ~ [{p}] ~ [{n} : {m}] -> [{f}] ± [{float_diff}]");
-    duration_result.map_err(Into::into)
+    Ok(duration_result.map_err(|e| e!(OtherError::TimeError { source: e }))?)
+}
+
+#[stack_error(derive, add_meta, std_sources)]
+pub enum OtherError {
+    TimeError { source: SystemTimeError },
 }

@@ -4,7 +4,7 @@ set -e
 
 BIN="$(cd "$(dirname "$0")" ; pwd)"
 
-CARGO_RUN_FLAGS=()
+CARGO_RUN_FLAGS=(--features="build-binary")
 if [[ ".$1" == '.--release' ]]
 then
     CARGO_RUN_FLAGS+=(--release)
