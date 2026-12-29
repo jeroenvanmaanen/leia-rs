@@ -62,7 +62,6 @@ impl BitString {
 }
 
 impl Describe for BitString {
-    type Real = BitString;
     fn bits(&self) -> impl Iterator<Item = bool> {
         self.bit_iterator()
     }
@@ -86,7 +85,6 @@ impl Debug for BitString {
 }
 
 impl Describe for Vec<BitString> {
-    type Real = Vec<BitString>;
     fn bits(&self) -> impl Iterator<Item = bool> {
         bit_vec_bits(self)
     }

@@ -1,5 +1,5 @@
 use n0_error::stack_error;
-use std::fmt::Debug;
+use std::{fmt::Debug, iter::IntoIterator};
 
 mod bit_string;
 mod natural;
@@ -8,7 +8,6 @@ pub use bit_string::{BitIterator, BitString, BitVecIterator, bit_vec_bits, prepe
 pub use natural::U64Description;
 
 pub trait Describe: Debug {
-    type Real;
     fn bits(&self) -> impl Iterator<Item = bool>;
     fn length(&self) -> u64;
 }
@@ -19,7 +18,7 @@ pub trait IntoDescribe {
 }
 
 pub trait Construct: Sized {
-    fn construct<D: Describe<Real = Self>>(description: D) -> Result<Self, PrefixFreeError>;
+    fn construct<I: IntoIterator<Item = bool>>(description: I) -> Result<Self, PrefixFreeError>;
 }
 
 #[stack_error(derive, add_meta)]

@@ -13,8 +13,6 @@ use crate::{Counts, MaximumLikelihood, MinimumDescriptionLength, MultinomialMode
 pub struct NotSupported {}
 
 impl Describe for NotSupported {
-    type Real = Self;
-
     fn bits(&self) -> impl Iterator<Item = bool> {
         empty()
     }

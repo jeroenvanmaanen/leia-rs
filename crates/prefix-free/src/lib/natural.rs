@@ -38,7 +38,6 @@ impl Debug for U64Description {
 }
 
 impl Describe for U64Description {
-    type Real = u64;
     fn bits(&self) -> impl Iterator<Item = bool> {
         self.lengths
             .iter()
@@ -77,8 +76,8 @@ fn u64_to_bit_strings(n: u64) -> (Box<[BitString]>, BitString) {
 const LEADING_BIT: u64 = 1 << (u64::BITS - 1);
 
 impl Construct for u64 {
-    fn construct<D: Describe<Real = Self>>(description: D) -> Result<Self, PrefixFreeError> {
-        let mut bits = description.bits();
+    fn construct<I: IntoIterator<Item = bool>>(description: I) -> Result<Self, PrefixFreeError> {
+        let mut bits = description.into_iter();
         let mut length = 0;
         loop {
             let is_number = bits.next().ok_or(e!(PrefixFreeError::InsufficientBits))?;

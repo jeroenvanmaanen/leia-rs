@@ -7,7 +7,7 @@ use std::{
 use clap::Parser;
 use log::{debug, info, warn};
 use n0_error::AnyError;
-use prefix_free::{Construct, U64Description, show_bits};
+use prefix_free::{Construct, Describe, U64Description, show_bits};
 use primes::PrimeSet;
 use rand::RngExt;
 
@@ -101,7 +101,7 @@ fn compute(numbers: Vec<u64>) -> Result<(), AnyError> {
         let d: U64Description = number.into();
         info!("Prefix-free description: [{d:?}]");
         debug!("Bits: [{}]", show_bits(&d));
-        let n = Construct::construct(d)?;
+        let n: u64 = Construct::construct(d.bits())?;
         info!("Reconstructed: [{n}]");
     }
     Ok(())

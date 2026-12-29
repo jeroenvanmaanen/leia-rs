@@ -70,8 +70,6 @@ impl<P: Probability> MultinomialModel<P> {
 }
 
 impl<P: Probability> Describe for MultinomialModel<P> {
-    type Real = Self;
-
     fn bits(&self) -> impl Iterator<Item = bool> {
         self.to_bits()
     }
@@ -262,7 +260,6 @@ impl Probability for NaiveProbability {
 }
 
 impl Describe for NaiveProbability {
-    type Real = NaiveProbability;
     fn bits(&self) -> impl Iterator<Item = bool> {
         self.dl.bits().chain(self.dr.bits())
     }
