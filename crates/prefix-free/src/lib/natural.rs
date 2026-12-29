@@ -76,7 +76,10 @@ fn u64_to_bit_strings(n: u64) -> (Box<[BitString]>, BitString) {
 const LEADING_BIT: u64 = 1 << (u64::BITS - 1);
 
 impl Construct for u64 {
+    type Context = ();
+
     fn partial_construct<I: IntoIterator<Item = bool>>(
+        _context: Self::Context,
         description: I,
     ) -> Option<Result<Self, PrefixFreeError>> {
         let mut bits = description.into_iter();

@@ -18,13 +18,22 @@ pub trait IntoDescribe {
 }
 
 pub trait Construct: Sized {
+    type Context: Default;
+
     fn construct<I: IntoIterator<Item = bool>>(description: I) -> Result<Self, PrefixFreeError> {
-        match Self::partial_construct(description) {
+        Self::construct_from_context(Self::Context::default(), description)
+    }
+    fn construct_from_context<I: IntoIterator<Item = bool>>(
+        context: Self::Context,
+        description: I,
+    ) -> Result<Self, PrefixFreeError> {
+        match Self::partial_construct(context, description) {
             Some(result) => result,
             None => Err(e!(PrefixFreeError::InsufficientBits)),
         }
     }
     fn partial_construct<I: IntoIterator<Item = bool>>(
+        _context: Self::Context,
         _description: I,
     ) -> Option<Result<Self, PrefixFreeError>> {
         None

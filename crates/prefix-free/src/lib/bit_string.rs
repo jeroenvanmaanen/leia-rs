@@ -1,6 +1,7 @@
 use log::trace;
 
-use crate::Describe;
+use crate::{Construct, Describe, PrefixFreeError};
+use n0_error::e;
 use std::{
     collections::VecDeque,
     fmt::{Debug, Formatter, Write},
@@ -67,6 +68,26 @@ impl Describe for BitString {
     }
     fn length(&self) -> u64 {
         self.count as u64
+    }
+}
+
+impl Construct for BitString {
+    type Context = u8;
+
+    fn partial_construct<I: IntoIterator<Item = bool>>(
+        count: Self::Context,
+        description: I,
+    ) -> Option<Result<Self, PrefixFreeError>> {
+        if count > 128 {
+            return Some(Err(e!(PrefixFreeError::Overflow)));
+        }
+        let mut bools = description.into_iter();
+        let mut bits = 0;
+        for _ in 0..count {
+            bits <<= 1;
+            bits |= (bools.next()?) as u128;
+        }
+        Some(Ok(BitString { bits, count }))
     }
 }
 

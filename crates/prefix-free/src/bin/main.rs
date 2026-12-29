@@ -101,7 +101,7 @@ fn compute(numbers: Vec<u64>) -> Result<(), AnyError> {
         let d: U64Description = number.into();
         info!("Prefix-free description: [{d:?}]");
         debug!("Bits: [{}]", show_bits(&d));
-        let n: u64 = Construct::construct(d.bits())?;
+        let n = u64::construct(d.bits())?;
         info!("Reconstructed: [{n}]");
     }
     Ok(())
