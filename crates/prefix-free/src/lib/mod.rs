@@ -21,10 +21,11 @@ pub trait Construct: Sized {
     type Context: Default;
 
     fn construct<I: Iterator<Item = bool>>(description: &mut I) -> Result<Self, PrefixFreeError> {
-        Self::construct_from_context(Self::Context::default(), description)
+        let context = Self::Context::default();
+        Self::construct_from_context(&context, description)
     }
     fn construct_from_context<I: Iterator<Item = bool>>(
-        context: Self::Context,
+        context: &Self::Context,
         description: &mut I,
     ) -> Result<Self, PrefixFreeError> {
         match Self::partial_construct(context, description) {
@@ -33,7 +34,7 @@ pub trait Construct: Sized {
         }
     }
     fn partial_construct<I: Iterator<Item = bool>>(
-        _context: Self::Context,
+        _context: &Self::Context,
         _description: &mut I,
     ) -> Option<Result<Self, PrefixFreeError>> {
         None

@@ -75,9 +75,10 @@ impl Construct for BitString {
     type Context = u8;
 
     fn partial_construct<I: Iterator<Item = bool>>(
-        count: Self::Context,
+        context: &Self::Context,
         description: &mut I,
     ) -> Option<Result<Self, PrefixFreeError>> {
+        let count = *context;
         if count > 128 {
             return Some(Err(e!(PrefixFreeError::Overflow)));
         }

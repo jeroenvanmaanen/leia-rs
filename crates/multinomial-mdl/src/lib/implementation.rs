@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::fmt::{Debug, Formatter};
 
 use anyhow::{Result, anyhow};
-use log::{error, info, trace};
+use log::{debug, error, info, trace};
+use n0_error::e;
 use prefix_free::{
     BitString, Construct, Describe, IntoDescribe, PrefixFreeError, U64Description, bit_vec_bits,
 };
@@ -87,6 +88,76 @@ impl<P: Probability> Describe for MultinomialModel<P> {
                 improbable,
                 ..
             } => 1 + split.length() + p.length() + probable.length() + improbable.length(),
+        }
+    }
+}
+
+impl<P: Probability + Construct> Construct for MultinomialModel<P> {
+    type Context = ConstructMultinomialContext;
+
+    fn construct_from_context<I: Iterator<Item = bool>>(
+        context: &Self::Context,
+        description: &mut I,
+    ) -> Result<Self, PrefixFreeError> {
+        let dimension = context.dimension;
+        let fraction = context.fraction;
+        debug!("Context: [{dimension}]: [{fraction:.3}]");
+        let is_split = if dimension < 2 {
+            false
+        } else if let Some(bit) = description.next() {
+            bit
+        } else {
+            return Err(e!(PrefixFreeError::InsufficientBits));
+        };
+
+        if is_split {
+            let context = dimension as u8;
+            let split_mask = BitString::construct_from_context(&context, description)?;
+            debug!("Split mask: [{split_mask:?}]");
+            let probable_count = split_mask.as_number().count_ones() - 1;
+            let p = P::construct(description)?;
+            let pf = p.p().decimal_value();
+            let probable_context =
+                ConstructMultinomialContext::new(probable_count as usize, fraction * pf);
+            let probable = Box::new(Self::construct_from_context(
+                &probable_context,
+                description,
+            )?);
+            let improbable_context = ConstructMultinomialContext::new(
+                dimension - probable_count as usize,
+                fraction * (1.0 - pf),
+            );
+            let improbable = Box::new(Self::construct_from_context(
+                &improbable_context,
+                description,
+            )?);
+            Ok(MultinomialModel::Split {
+                fraction,
+                p,
+                split: split_mask,
+                probable,
+                improbable,
+            })
+        } else {
+            Ok(MultinomialModel::Uniform {
+                fraction,
+                dimension,
+            })
+        }
+    }
+}
+
+#[derive(Default)]
+struct ConstructMultinomialContext {
+    dimension: usize,
+    fraction: f64,
+}
+
+impl ConstructMultinomialContext {
+    fn new(dimension: usize, fraction: f64) -> Self {
+        ConstructMultinomialContext {
+            dimension,
+            fraction,
         }
     }
 }
@@ -198,30 +269,42 @@ impl<P: Probability> MultinomialModelTrait for MultinomialModel<P> {
 impl<P: Probability> Debug for MultinomialModel<P> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Uniform { dimension, .. } if *dimension < 2 => {
-                f.debug_tuple("uniform").field(dimension).finish()?;
-                f.write_str(" ''")
+            Self::Uniform {
+                dimension,
+                fraction,
+                ..
+            } if *dimension < 2 => {
+                f.write_str("uniform['' ")?;
+                f.write_fmt(format_args!("d={dimension} f={fraction:.3}"))?;
+                f.write_str("]")?;
             }
-            Self::Uniform { dimension, .. } => {
-                f.debug_tuple("uniform").field(dimension).finish()?;
-                f.write_str(" 'O'")
+            Self::Uniform {
+                dimension,
+                fraction,
+                ..
+            } => {
+                f.write_str("uniform['O' ")?;
+                f.write_fmt(format_args!("d={dimension} f={fraction:.3}"))?;
+                f.write_str("]")?;
             }
             Self::Split {
                 p,
                 split,
                 probable,
                 improbable,
+                fraction,
                 ..
             } => {
-                f.write_str("split['I ")?;
-                f.write_fmt(format_args!("s={:?}", split))?;
-                f.write_fmt(format_args!("' p={:?}", p))?;
+                f.write_str("split['I'")?;
+                f.write_fmt(format_args!(" f={:.3}", fraction))?;
+                f.write_fmt(format_args!(" s='{:?}'", split))?;
+                f.write_fmt(format_args!(" p={:?}", p))?;
                 f.write_fmt(format_args!(" prob{{{probable:?}}}"))?;
                 f.write_fmt(format_args!(" imp{{{improbable:?}}}"))?;
                 f.write_str("]")?;
-                Ok(())
             }
         }
+        Ok(())
     }
 }
 
@@ -634,10 +717,13 @@ impl ModelingStrategy<NaiveProbability> for MinimumDescriptionLengthStrategy {
 #[cfg(test)]
 mod test {
     use log::debug;
+    use n0_error::AnyError;
     use rand::RngExt;
     use test_log::test;
 
     use super::*;
+
+    type NaiveMultinomialModel = MultinomialModel<NaiveProbability>;
 
     #[test]
     fn test_pair_ordering() {
@@ -678,13 +764,28 @@ mod test {
     }
 
     #[test]
-    fn test_maximum_likelihood() {
+    fn test_maximum_likelihood_models() -> Result<(), AnyError> {
+        test_maximum_likelihood(vec![100])?;
+        test_maximum_likelihood(vec![100, 100])?;
+        test_maximum_likelihood(vec![37, 100, 73, 100])?;
+        Ok(())
+    }
+
+    fn test_maximum_likelihood(numbers: Vec<u64>) -> Result<(), AnyError> {
         debug!("");
-        let counts = new_counts(vec![37, 100, 73]);
+        let dimension = numbers.len();
+        let counts = new_counts(numbers);
         if let Some(ml) = counts.as_maximum_likelihood() {
             let model = ml.maximum_likelihood_model();
+            info!("Original model: {model:?}");
             prefix_free_test::debug_matches_bits(&model);
+            let context = ConstructMultinomialContext::new(dimension, 1.0);
+            let reconstructed =
+                NaiveMultinomialModel::construct_from_context(&context, &mut model.bits())?;
+            assert!(model.bits().zip(reconstructed.bits()).all(|(m, r)| m == r));
+            info!("Reconstructed:  {reconstructed:?}");
         }
+        Ok(())
     }
 
     #[test]

@@ -79,7 +79,7 @@ impl Construct for u64 {
     type Context = ();
 
     fn partial_construct<I: Iterator<Item = bool>>(
-        _context: Self::Context,
+        _context: &Self::Context,
         description: &mut I,
     ) -> Option<Result<Self, PrefixFreeError>> {
         let mut length = 0;

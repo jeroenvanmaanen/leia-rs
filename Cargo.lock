@@ -351,6 +351,7 @@ dependencies = [
  "compute-lattice",
  "env_logger",
  "log",
+ "n0-error",
  "prefix-free",
  "prefix-free-tests",
  "rand",
