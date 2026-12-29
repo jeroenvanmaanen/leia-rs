@@ -76,19 +76,21 @@ fn u64_to_bit_strings(n: u64) -> (Box<[BitString]>, BitString) {
 const LEADING_BIT: u64 = 1 << (u64::BITS - 1);
 
 impl Construct for u64 {
-    fn construct<I: IntoIterator<Item = bool>>(description: I) -> Result<Self, PrefixFreeError> {
+    fn partial_construct<I: IntoIterator<Item = bool>>(
+        description: I,
+    ) -> Option<Result<Self, PrefixFreeError>> {
         let mut bits = description.into_iter();
         let mut length = 0;
         loop {
-            let is_number = bits.next().ok_or(e!(PrefixFreeError::InsufficientBits))?;
+            let is_number = bits.next()?;
             trace!("Is number? {is_number}");
             let mut value = 1;
             for _ in 0..length {
                 trace!("Value: [{value}]");
-                let b = bits.next().ok_or(e!(PrefixFreeError::InsufficientBits))?;
+                let b = bits.next()?;
                 trace!("Next bit: {b}");
                 if value >= LEADING_BIT {
-                    return Err(e!(PrefixFreeError::Overflow));
+                    return Some(Err(e!(PrefixFreeError::Overflow)));
                 }
                 value <<= 1;
                 if b {
@@ -97,7 +99,7 @@ impl Construct for u64 {
             }
             trace!("Final value: [{value}]");
             if is_number {
-                return Ok(value - 1);
+                return Some(Ok(value - 1));
             }
             length = value;
             trace!("Loop");

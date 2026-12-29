@@ -1,4 +1,4 @@
-use n0_error::stack_error;
+use n0_error::{e, stack_error};
 use std::{fmt::Debug, iter::IntoIterator};
 
 mod bit_string;
@@ -18,7 +18,17 @@ pub trait IntoDescribe {
 }
 
 pub trait Construct: Sized {
-    fn construct<I: IntoIterator<Item = bool>>(description: I) -> Result<Self, PrefixFreeError>;
+    fn construct<I: IntoIterator<Item = bool>>(description: I) -> Result<Self, PrefixFreeError> {
+        match Self::partial_construct(description) {
+            Some(result) => result,
+            None => Err(e!(PrefixFreeError::InsufficientBits)),
+        }
+    }
+    fn partial_construct<I: IntoIterator<Item = bool>>(
+        _description: I,
+    ) -> Option<Result<Self, PrefixFreeError>> {
+        None
+    }
 }
 
 #[stack_error(derive, add_meta)]
