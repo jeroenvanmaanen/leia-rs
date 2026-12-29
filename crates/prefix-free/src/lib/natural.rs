@@ -26,11 +26,11 @@ impl Debug for U64Description {
         let number = self.number.as_number() - 1;
         fmt.write_fmt(format_args!("<u64:{}(#{}) ", number, self.length()))?;
         for length in &self.lengths {
-            fmt.write_str("O/① ")?;
+            fmt.write_str("I ")?;
             fmt.write_fmt(format_args!("{:?}", length))?;
             fmt.write_str(": ")?;
         }
-        fmt.write_str("I ")?;
+        fmt.write_str("O/① ")?;
         fmt.write_fmt(format_args!("{:?}", self.number))?;
         fmt.write_str(">")?;
         Ok(())
@@ -41,8 +41,8 @@ impl Describe for U64Description {
     fn bits(&self) -> impl Iterator<Item = bool> {
         self.lengths
             .iter()
-            .flat_map(prepend_bit(false))
-            .chain((prepend_bit(true))(&self.number))
+            .flat_map(prepend_bit(true))
+            .chain((prepend_bit(false))(&self.number))
     }
     fn length(&self) -> u64 {
         let length_bits: u64 = self.lengths.iter().map(Describe::length).sum();
@@ -82,7 +82,7 @@ impl Construct for u64 {
         let mut bits = description.into_iter();
         let mut length = 0;
         loop {
-            let is_number = bits.next()?;
+            let is_number = !bits.next()?;
             trace!("Is number? {is_number}");
             let mut value = 1;
             for _ in 0..length {
