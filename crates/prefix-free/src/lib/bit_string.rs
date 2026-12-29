@@ -105,16 +105,6 @@ impl Debug for BitString {
     }
 }
 
-impl Describe for Vec<BitString> {
-    fn bits(&self) -> impl Iterator<Item = bool> {
-        bit_vec_bits(self)
-    }
-
-    fn length(&self) -> u64 {
-        self.iter().map(BitString::length).sum()
-    }
-}
-
 pub struct BitVecIterator {
     bit_iterators: VecDeque<BitIterator>,
     current: BitIterator,
