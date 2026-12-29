@@ -1,4 +1,7 @@
-use std::{f64::consts::PI, fmt::Debug};
+use std::{
+    f64::{self, consts::PI},
+    fmt::Debug,
+};
 
 use chashmap::CHashMap;
 use log::{debug, error, trace, warn};
@@ -23,10 +26,11 @@ struct MdlProbabilityValue {
     floor: u64,
     index: u64,
     description_length: f64,
+    mapped: u64,
 }
 
 impl MdlProbabilityValue {
-    fn new(probability: Rational, floor: u64, index: u64) -> Self {
+    fn new(probability: Rational, floor: u64, index: u64, mapped: u64) -> Self {
         let description_length = if index == 0 {
             1.0
         } else {
@@ -38,6 +42,7 @@ impl MdlProbabilityValue {
             floor,
             index,
             description_length,
+            mapped,
         }
     }
     fn flipped(&self) -> MdlProbabilityValue {
@@ -46,6 +51,7 @@ impl MdlProbabilityValue {
             floor: self.floor,
             index: self.index,
             description_length: self.description_length,
+            mapped: self.mapped,
         }
     }
 }
@@ -93,6 +99,7 @@ impl SparseProbabilityTree {
         while left <= u64::MAX >> 1 {
             left = left << 1;
             right = (right << 1) | 1;
+            trace!("Mapped half: [{right:>64b}]");
             nodes.insert(right, mapped_half);
         }
 
@@ -136,11 +143,15 @@ impl Level {
 }
 
 fn mdl_half() -> MdlProbabilityValue {
-    MdlProbabilityValue::new(Rational::new(1, 2), 0, 0)
+    let f = Rational::new(1, 2);
+    let m = map_probability(f);
+    MdlProbabilityValue::new(f, 0, 0, m)
 }
 
 fn mdl_zero() -> MdlProbabilityValue {
-    MdlProbabilityValue::new(Rational::zero(), 1, 0)
+    let f = Rational::zero();
+    let m = map_probability(f);
+    MdlProbabilityValue::new(f, 1, 0, m)
 }
 
 impl ProbabilityEstimator for SparseProbabilityTree {
@@ -196,13 +207,6 @@ impl SparseProbabilityTree {
         let probability = Rational::new(n, w);
         let mapped = map_probability(probability);
         trace!("Mapped prob.: [{mapped:>64b}]");
-        let mut level = Level::new();
-        level.descend().map_err(|e| {
-            e!(EstimationError::PrecisionError {
-                best_estimation: Box::new(mdl_half()),
-                source: e,
-            })
-        })?;
         let confidence = if w > 0 {
             let margin = w.isqrt();
             w - margin
@@ -214,7 +218,67 @@ impl SparseProbabilityTree {
             .and_then(|i| i.checked_sub(1))
             .unwrap_or(0) as u64;
         debug!("Floor: [{floor}]");
-        self.find_mapped(1, &mut level, mapped, floor)
+        self.find_closest(mapped, floor, probability)
+    }
+
+    fn find_closest(
+        &self,
+        mapped: u64,
+        floor: u64,
+        probability: Rational,
+    ) -> Result<MdlProbabilityValue, EstimationError> {
+        let mut level = Level::new();
+        level.descend().map_err(|e| {
+            e!(EstimationError::PrecisionError {
+                best_estimation: Box::new(mdl_half()),
+                source: e,
+            })
+        })?;
+        let candidate = self.find_mapped(1, &mut level, mapped, floor)?;
+        let candidate_mapped = candidate.mapped;
+        if candidate_mapped == mapped {
+            debug!(
+                "Exact match:  [{mapped:>64b}] [{probability}] [{candidate_mapped:>64b}] [{}]",
+                candidate.probability
+            );
+            return Ok(candidate);
+        } else {
+            let offset = 1 << (f64::MANTISSA_DIGITS - floor as u32);
+            let mut level = Level::new();
+            level.descend().map_err(|e| {
+                e!(EstimationError::PrecisionError {
+                    best_estimation: Box::new(mdl_half()),
+                    source: e,
+                })
+            })?;
+            let other_mapped = if candidate_mapped < mapped {
+                debug!("Smaller match: [{candidate_mapped:>64b}]: [{mapped:>64b}]");
+                let other_mapped = mapped + offset;
+                Some(other_mapped).filter(|om| *om < map_probability(Rational::new(1, 2)))
+            } else {
+                debug!("Larger match: [{candidate_mapped:>64b}]: [{mapped:>64b}]");
+                let other_mapped = mapped - offset;
+                Some(other_mapped).filter(|om| *om > map_probability(Rational::zero()))
+            };
+            if let Some(other_mapped) = other_mapped {
+                let other_candidate = self.find_mapped(1, &mut level, other_mapped, floor)?;
+                let other_candidate_mapped = other_candidate.mapped;
+                debug!("Other cand.:  [{other_candidate_mapped:>64b}]");
+                let difference = candidate_mapped ^ other_candidate_mapped;
+                debug!("Difference:   [{difference:>64b}]",);
+                if (other_mapped > mapped
+                    && other_candidate_mapped > mapped
+                    && other_candidate_mapped - mapped < mapped - candidate_mapped)
+                    || (other_mapped < mapped
+                        && other_candidate_mapped < mapped
+                        && mapped - other_candidate_mapped < candidate_mapped - mapped)
+                {
+                    debug!("[{candidate:?}] # [{probability:?}] ~ [{other_candidate:?}]");
+                    return Ok(other_candidate);
+                }
+            }
+        }
+        Ok(candidate)
     }
 
     fn find_mapped(
@@ -244,16 +308,17 @@ impl SparseProbabilityTree {
             let mapped_root = if let Some(mapped) = self.nodes.get(&root).map(|v| *v) {
                 mapped
             } else {
+                let this_bit = root & 1;
                 let parent = root >> 1;
                 let child = root << 1 | next_bit;
                 trace!("Lookup parent: [{parent:b}]");
                 let mapped_parent_option = self.nodes.get(&parent).map(|v| *v);
                 let parent_bit = if let Some(mapped_parent) = mapped_parent_option {
                     trace!("Mapped parent [{mapped_parent:>64b}]");
-                    let b = (mapped_parent & mask != 0) as u64;
+                    let b = (mapped_parent & (mask << 1) != 0) as u64;
                     if let Some(parent_value) = self.values.get(&mapped_parent) {
                         trace!("Value for mapped key [{}]", parent_value.probability);
-                        if b == next_bit {
+                        if b == this_bit {
                             self.nodes.insert(child, mapped_parent);
                         }
                         b
@@ -262,11 +327,11 @@ impl SparseProbabilityTree {
                         panic!("Missing value for mapped key [{mapped_parent:>64b}]");
                     }
                 } else {
-                    1
+                    2
                 };
-                trace!("Parent bit: [{parent_bit}]");
+                trace!("Parent bit: [{parent_bit}]: next bit: [{next_bit}]");
                 if let Some(m) = mapped_parent_option
-                    && parent_bit == next_bit
+                    && parent_bit == this_bit
                 {
                     m
                 } else {
@@ -300,8 +365,9 @@ impl SparseProbabilityTree {
                         find_fraction(left_probability, right_probability, IncludeHigh);
                     let level_floor = level.floor;
                     trace!("Probability:  [{probability}] [{level_floor}]");
-                    let value = MdlProbabilityValue::new(probability, level_floor, child);
                     let value_mapped = map_probability(probability);
+                    let value =
+                        MdlProbabilityValue::new(probability, level_floor, child, value_mapped);
                     trace!("Value mapped: [{value_mapped:>64b}]");
                     self.values.insert(value_mapped, value);
                     let mut tail_length = level.tail_length + 1;
@@ -326,7 +392,10 @@ impl SparseProbabilityTree {
                 }
             };
             let value = *self.values.get(&mapped_root).unwrap();
-            trace!("Probability*: [{}] [{}]", &value.probability, &value.floor);
+            trace!(
+                "Probability*: [{}] [{}] [{:>64b}]",
+                &value.probability, &value.floor, &value.mapped
+            );
             if level.floor > floor {
                 return Ok(previous);
             } else if value.floor == floor {
@@ -662,5 +731,24 @@ mod test {
 
     fn int_part(r: Rational) -> u64 {
         r.mixed_fraction().0 as u64
+    }
+
+    #[test]
+    fn unmap() {
+        let mapped_zero = mdl_zero().mapped;
+        let mapped_half = mdl_half().mapped;
+        let between = (mapped_zero + mapped_half) / 2;
+        info!("Unmap between: [{}]", unmap_probability(between));
+    }
+
+    #[test]
+    fn test_closer() {
+        let probability_tree = SparseProbabilityTree::new();
+        let estimate = probability_tree.find(853553, 146446).expect("estimate");
+        assert_eq!(estimate.probability(), Rational::new(134, 915));
+
+        let probability_tree = SparseProbabilityTree::new();
+        let estimate = probability_tree.find(8533, 1464).expect("estimate");
+        assert_eq!(estimate.probability(), Rational::new(11, 75));
     }
 }
